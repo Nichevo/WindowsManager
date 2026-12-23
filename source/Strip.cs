@@ -66,7 +66,8 @@ namespace WindowDock
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 1000 };
         readonly ToolTip tip = new ToolTip { InitialDelay = 350, ShowAlways = true };
         readonly NotifyIcon tray = new NotifyIcon { Text = "Window Dock", Visible = true };
-        readonly Native.WinEventProc moveHook;   // held here so it is not garbage collected
+        readonly Native.WinEventProc moveHook, openHook;   // held here so they are not garbage collected
+        IntPtr foreground, restored;
         readonly uint taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
         static readonly Slot[] Order = { Slot.Left, Slot.Right, Slot.Side, Slot.Top };
         IntPtr hook;
@@ -94,6 +95,7 @@ namespace WindowDock
             tray.Icon = Icon;
             tray.MouseUp += delegate { ShowMenu(MainMenu(), Cursor.Position); };
             moveHook = OnMoveSize;
+            openHook = OnOpened;
             dock.Changed += Invalidate;
             dock.Arranged += delegate { if (!dock.BarBounds.IsEmpty) DropBar(); };
             dock.Notice += s => tray.ShowBalloonTip(4000, "Window Dock", s, ToolTipIcon.Info);
@@ -115,6 +117,8 @@ namespace WindowDock
             PlaceBar();
             RegisterKeys();
             hook = Native.SetWinEventHook(0x0A, 0x0B, IntPtr.Zero, moveHook, 0, 0, 2);
+            foreground = Native.SetWinEventHook(0x03, 0x03, IntPtr.Zero, openHook, 0, 0, 2);
+            restored = Native.SetWinEventHook(0x17, 0x17, IntPtr.Zero, openHook, 0, 0, 2);
             dock.Refresh();
             timer.Start();
             if (dock.Settings.Items.Count == 0) BeginInvoke(new Action(Choose));
@@ -124,6 +128,8 @@ namespace WindowDock
         {
             timer.Stop();
             Native.UnhookWinEvent(hook);
+            Native.UnhookWinEvent(foreground);
+            Native.UnhookWinEvent(restored);
             for (int i = 1; i <= 18; i++) Native.UnregisterHotKey(Handle, i);
             dock.Release();
             Unbar();
@@ -236,6 +242,12 @@ namespace WindowDock
             else if (id == 17) dock.Flick();
             else if (id == 14) dock.FavourActive();
             else dock.SendActive(id == 11 ? Slot.Left : id == 12 ? Slot.Right : id == 15 ? Slot.Top : Slot.Side);
+        }
+
+        // Something came to the front, or back from being minimised.
+        void OnOpened(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint thread, uint time)
+        {
+            if (obj == 0 && h != IntPtr.Zero && h != Handle) Later(delegate { dock.Opened(h); });
         }
 
         void OnMoveSize(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint thread, uint time)

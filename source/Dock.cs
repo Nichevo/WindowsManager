@@ -145,7 +145,7 @@ namespace WindowDock
                 }
                 if (DateTime.UtcNow < quietUntil) continue;
                 bool now = OnScreen(i.Hwnd);
-                if (now && i.HiddenByUs) { HideWindow(i); continue; }   // the app put it back by itself
+                if (now && i.HiddenByUs && Native.GetForegroundWindow() != i.Hwnd) { HideWindow(i); continue; }   // the app put it back by itself
                 if (now && i.Visible) relayout |= Drifted(i);
                 if (now == i.Visible) continue;
                 changed = true;
@@ -328,8 +328,10 @@ namespace WindowDock
         {
             if (!Reachable(i)) return;
             Quiet();
-            if (!alongside || !Layout.IsPanel(i.Slot))
-                foreach (Item other in In(i.Slot).Where(o => o != i && o.Visible && !o.Floating).ToArray()) HideWindow(other);
+            // They count as gone from here on, but stay up until this window covers them.
+            Item[] leaving = alongside && Layout.IsPanel(i.Slot) ? new Item[0]
+                : In(i.Slot).Where(o => o != i && o.Visible && !o.Floating && Reachable(o)).ToArray();
+            foreach (Item o in leaving) o.Visible = false;
             if (Settings.Full != null && !Layout.IsPanel(i.Slot) && i.Slot != Settings.Full)
             {
                 aside.RemoveAll(o => o.Slot == i.Slot);   // this one takes the place of what was there
@@ -343,6 +345,19 @@ namespace WindowDock
             SaveHidden();
             Arrange();
             Raise(i);
+            foreach (Item o in leaving) HideWindow(o);
+        }
+
+        // The user opened a window without the dock, from the taskbar or with Alt+Tab.
+        // Acting on it at once makes the swap look like one step.
+        public void Opened(IntPtr h)
+        {
+            if (dragging != IntPtr.Zero) return;
+            Item i = Settings.Items.FirstOrDefault(x => x.Running && x.Hwnd == h);
+            if (i == null || i.Visible || !OnScreen(h)) return;
+            if (i.HiddenByUs && Native.GetForegroundWindow() != h) return;   // it only showed itself
+            Show(i, true);
+            Changed();
         }
 
         public void Hide(Item i)
@@ -358,7 +373,14 @@ namespace WindowDock
             Quiet();
             Lower(i);
             i.Visible = false;
-            if (Native.CanMinimize(i.Hwnd)) { Native.ShowWindow(i.Hwnd, Native.SW_MINIMIZE); return; }
+            if (Native.CanMinimize(i.Hwnd))
+            {
+                // Plain minimising also brings some other window forward, which must
+                // not happen when the user is already in another one.
+                bool inUse = Native.GetForegroundWindow() == i.Hwnd;
+                Native.ShowWindow(i.Hwnd, inUse ? Native.SW_MINIMIZE : Native.SW_SHOWMINNOACTIVE);
+                return;
+            }
             i.HiddenByUs = true;
             SaveHidden();   // written first, so a crash cannot lose the window
             Native.ShowWindow(i.Hwnd, Native.SW_HIDE);
@@ -494,8 +516,10 @@ namespace WindowDock
             const uint flags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE;
             bool own = Native.TopMost(i.Hwnd) && !i.RaisedByUs;
             if (own) return;
+            bool floats = i.Slot == Slot.Side && Settings.SideFloats;
+            if (!floats && !i.RaisedByUs && Native.GetForegroundWindow() == i.Hwnd) return;   // already in front
             Native.SetWindowPos(i.Hwnd, Native.TOPMOST, 0, 0, 0, 0, flags);
-            i.RaisedByUs = i.Slot == Slot.Side && Settings.SideFloats;
+            i.RaisedByUs = floats;
             if (!i.RaisedByUs) Native.SetWindowPos(i.Hwnd, Native.NOTOPMOST, 0, 0, 0, 0, flags);
         }
 
@@ -566,6 +590,7 @@ namespace WindowDock
                 int w = resizable ? to.Width + outer.Width - frame.Width : outer.Width;
                 int t = resizable ? to.Height + outer.Height - frame.Height : outer.Height;
                 int x = to.Left - (frame.Left - outer.Left), y = to.Top - (frame.Top - outer.Top);
+                if (outer == new Rectangle(x, y, w, t)) break;   // already there
                 Native.SetWindowPos(h, IntPtr.Zero, x, y, w, t, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
             }
 
