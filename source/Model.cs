@@ -47,6 +47,7 @@ namespace WindowDock
     public class Settings
     {
         public List<Item> Items { get; set; }
+        public List<Item> Past { get; set; }   // removed from the dock, newest first, to bring back with the same slot and name
         public double SideFraction { get; set; }
         [ScriptIgnore] public Slot? Full;      // Left or Right while it fills the screen
         [ScriptIgnore] public int SideLeast;   // width needed by a side window that will not go narrower
@@ -61,7 +62,7 @@ namespace WindowDock
         public bool BarOnTop { get; set; }
         public string Monitor { get; set; }
 
-        public Settings() { Items = new List<Item>(); SideFraction = 0.22; TopFraction = 0.3; Split = 0.5; BigShare = 0.65; }
+        public Settings() { Items = new List<Item>(); Past = new List<Item>(); SideFraction = 0.22; TopFraction = 0.3; Split = 0.5; BigShare = 0.65; }
 
         public static Settings Load(string path)
         {
@@ -70,6 +71,7 @@ namespace WindowDock
             {
                 var s = new JavaScriptSerializer().Deserialize<Settings>(File.ReadAllText(path)) ?? new Settings();
                 if (s.Items == null) s.Items = new List<Item>();
+                if (s.Past == null) s.Past = new List<Item>();
                 s.SideFraction = Layout.Clamp(s.SideFraction, 0.08, 0.6);
                 s.BigShare = Layout.Clamp(s.BigShare, 0.55, 0.85);
                 foreach (Item i in s.Items) i.Share = Layout.Clamp(i.Share, 0.1, 10);
@@ -83,6 +85,13 @@ namespace WindowDock
                 File.Copy(path, path + ".bad", true);
                 return new Settings();
             }
+        }
+
+        public void Remember(Item i)
+        {
+            Past.RemoveAll(p => p == i || Matching.SameKind(p, i) && p.Title == i.Title);
+            Past.Insert(0, i);
+            if (Past.Count > 20) Past.RemoveRange(20, Past.Count - 20);
         }
 
         public void Save(string path)
@@ -309,6 +318,27 @@ namespace WindowDock
         public static bool SamePath(string a, string b)
         {
             return string.Equals(Unversioned(a), Unversioned(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool SameKind(Item a, Item b)
+        {
+            return SamePath(a.Exe, b.Exe) && a.Class == b.Class && string.Equals(a.Profile ?? "", b.Profile ?? "", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Where a window most likely belongs: its old slot, or else one that suits
+        // its shape, where it is now and where the same app's other windows are.
+        public static Slot Suggest(WindowInfo w, Item before, IEnumerable<Item> known, Rectangle at, Rectangle work)
+        {
+            if (before != null) return before.Slot;
+            Slot shape = at.IsEmpty ? Slot.Right
+                : at.Height < work.Height * 0.2 && at.Width > work.Width * 0.4 ? Slot.Top
+                : at.Width < work.Width * 0.2 ? Slot.Side
+                : at.Left + at.Width / 2 < work.Left + work.Width / 2 ? Slot.Left : Slot.Right;
+            // An app can have both a big window and small popups, so follow another of
+            // its windows only from panel to panel, or between Left and Right.
+            Item kin = known.FirstOrDefault(i => SameApp(i, w) && i.Class == StableClass(w.Class)
+                && (at.IsEmpty || Layout.IsPanel(i.Slot) == Layout.IsPanel(shape)));
+            return kin != null ? kin.Slot : shape;
         }
 
         static bool SameApp(Item i, WindowInfo w)

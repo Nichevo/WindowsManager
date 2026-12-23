@@ -64,6 +64,7 @@ namespace WindowDock
         readonly Dock dock;
         readonly List<Hit> hits = new List<Hit>();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 1000 };
+        readonly System.Windows.Forms.Timer follow = new System.Windows.Forms.Timer { Interval = 60 };   // shows where a window dragged over the bar would go
         readonly ToolTip tip = new ToolTip { InitialDelay = 350, ShowAlways = true };
         readonly NotifyIcon tray = new NotifyIcon { Text = "Window Dock", Visible = true };
         readonly Native.WinEventProc moveHook, openHook;   // held here so they are not garbage collected
@@ -100,6 +101,11 @@ namespace WindowDock
             dock.Arranged += delegate { if (!dock.BarBounds.IsEmpty) DropBar(); };
             dock.Notice += s => tray.ShowBalloonTip(4000, "Window Dock", s, ToolTipIcon.Info);
             timer.Tick += delegate { dock.Refresh(); };
+            follow.Tick += delegate
+            {
+                Gap on = Bounds.Contains(Cursor.Position) ? GapAt(PointToClient(Cursor.Position)) : null;
+                if ((on == null) != (landing == null) || on != null && on.At != landing.At) { landing = on; Invalidate(); }
+            };
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -253,12 +259,19 @@ namespace WindowDock
         void OnMoveSize(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint thread, uint time)
         {
             if (obj != 0 || h == Handle) return;
-            if (ev == 0x0A) dock.DragStarted(h);
+            if (ev == 0x0A) { dock.DragStarted(h); Later(follow.Start); }
             else
             {
                 Point p = Cursor.Position;
                 bool shift = (ModifierKeys & Keys.Shift) != 0;
-                Later(delegate { dock.DragEnded(h, p, shift); });
+                Later(delegate
+                {
+                    follow.Stop();
+                    landing = null;
+                    Gap on = Bounds.Contains(p) ? GapAt(PointToClient(p)) : null;
+                    dock.DragEnded(h, p, shift, on == null ? (Slot?)null : on.Slot, on == null ? null : on.Before);
+                    Invalidate();
+                });
             }
         }
 
@@ -396,11 +409,59 @@ namespace WindowDock
             return m;
         }
 
+        // Open windows first, each with the slot a click would put it in, then the
+        // apps that were in the dock before and are not open now.
+        ContextMenuStrip AddMenu()
+        {
+            var m = new ContextMenuStrip();
+            List<WindowInfo> open = dock.Undocked();
+            m.Items.Add(new ToolStripMenuItem(open.Count > 0 ? "Click a window to dock it" : "Every open window is in the dock") { Enabled = false });
+            foreach (WindowInfo each in open)
+            {
+                WindowInfo w = each;
+                if (w.Locked)
+                {
+                    m.Items.Add(new ToolStripMenuItem(Short(w.Title)) { Enabled = false, ShortcutKeyDisplayString = "administrator" });
+                    continue;
+                }
+                Slot best = dock.Suggest(w);
+                Action<Slot> add = s => { if (Native.IsWindow(w.Hwnd)) dock.Add(w, s); Invalidate(); };
+                ToolStripMenuItem row = Entry(Short(w.Title) + "  (" + best + ")", delegate { m.Close(); add(best); }, false);
+                row.Image = Native.WindowIcon(w.Hwnd, w.Exe);
+                foreach (Slot each2 in Order)
+                {
+                    Slot s = each2;
+                    row.DropDownItems.Add(Entry(s.ToString(), () => add(s), s == best));
+                }
+                m.Items.Add(row);
+            }
+            List<Item> past = dock.Closed(open);
+            if (past.Count > 0)
+            {
+                m.Items.Add(new ToolStripSeparator());
+                m.Items.Add(new ToolStripMenuItem("In the dock before") { Enabled = false });
+            }
+            foreach (Item each in past)
+            {
+                Item i = each;
+                ToolStripMenuItem row = Entry(Short(i.Name) + "  (" + i.Slot + ")", delegate { m.Close(); dock.BringBack(i); }, false);
+                row.Image = i.Icon ?? Native.WindowIcon(IntPtr.Zero, i.Exe);
+                row.DropDownItems.Add(Entry("Bring back", () => dock.BringBack(i), false));
+                row.DropDownItems.Add(Entry("Forget", () => dock.Forget(i), false));
+                m.Items.Add(row);
+            }
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(Entry("Add several at once...", Choose, false));
+            return m;
+        }
+
+        static string Short(string s) { return s.Length <= 48 ? s : s.Substring(0, 47).TrimEnd() + "\u2026"; }
+
         ContextMenuStrip MainMenu()
         {
             Settings s = dock.Settings;
             var m = new ContextMenuStrip();
-            m.Items.Add(Entry("Add windows...", Choose, false));
+            m.Items.Add(Entry("Add several windows...", Choose, false));
             m.Items.Add(Entry("Tidy up now", delegate { dock.Refresh(); dock.Arrange(); }, false));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Entry("Side panel pushes the browsers over", () => Change(() => s.SideFloats = false), !s.SideFloats));
@@ -639,7 +700,7 @@ namespace WindowDock
                         if (top) g.DrawLine(pen, p, S(10), p, Height - S(10)); else g.DrawLine(pen, S(10), p, Width - S(10), p);
                     p += S(6);
                 }
-                DrawButton(g, box(36, 48), "+", sign, "Add windows to the dock", Choose);
+                DrawButton(g, box(36, 48), "+", sign, "Add a window. You can also drag a window onto the bar.", () => ShowMenu(AddMenu(), Cursor.Position));
                 p += S(38);
                 DrawButton(g, box(36, 48), "\u2261", sign, "Settings", () => ShowMenu(MainMenu(), Cursor.Position));
                 if (landing != null)

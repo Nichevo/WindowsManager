@@ -15,6 +15,12 @@ You need Windows 10 or 11 (64-bit). The compiler and .NET Framework 4.8 come wit
 - **Left** and **Right** show one window at a time. Several apps can share a slot, and you can flick between them.
 - **Side** and **Top** are panels that can show several windows at once. Drag an edge to resize them, and drag buttons on the bar to change the order.
 
+## Add a window
+
+- Click **+** on the bar, then click a window. The slot it will go to is shown beside its name, and the arrow beside it lets you choose another.
+- Or drag the window onto the bar and drop it in the section you want.
+- Windows you remove from the dock are remembered with their name and slot. If they are closed, they are listed under "In the dock before", and a click brings them back.
+
 Hold Shift while you drag a window to drop it into the slot under the mouse. Right-click a button on the bar for more choices, or click the menu button for settings.
 
 ## Keyboard shortcuts

@@ -215,7 +215,9 @@ namespace WindowDock
             Item i = Settings.Items.FirstOrDefault(x => x.Hwnd == w.Hwnd);
             if (i == null)
             {
-                i = Matching.FromWindow(w, slot);
+                i = Before(w);
+                if (i != null) Settings.Past.Remove(i); else i = Matching.FromWindow(w, slot);
+                i.Title = w.Title;
                 int same = Settings.Items.Count(x => x.Name == i.Name || x.Name.StartsWith(i.Name + " "));
                 if (same > 0) i.Name += " " + (same + 1);
                 Settings.Items.Add(i);
@@ -229,6 +231,48 @@ namespace WindowDock
             Save();
             return i;
         }
+
+        // The entry this window had before it was removed from the dock, if any.
+        Item Before(WindowInfo w)
+        {
+            return Matching.Pair(Settings.Past, new List<WindowInfo> { w }).Select(p => p.Key).FirstOrDefault();
+        }
+
+        public Slot Suggest(WindowInfo w)
+        {
+            Rectangle at = w.Shown ? Native.FrameRect(w.Hwnd) : Rectangle.Empty;
+            Item before = Before(w);
+            Slot slot = Matching.Suggest(w, before, Settings.Items.Concat(Settings.Past), at, Monitor.Work);
+            if (before != null || Layout.IsPanel(slot)) return slot;
+            Slot other = slot == Slot.Left ? Slot.Right : Slot.Left;
+            return In(slot).Any() && !In(other).Any() ? other : slot;   // fill the empty half first
+        }
+
+        // Open windows that are not in the dock, by name.
+        public List<WindowInfo> Undocked()
+        {
+            var docked = new HashSet<IntPtr>(Settings.Items.Select(i => i.Hwnd));
+            return OpenWindows().Where(w => !docked.Contains(w.Hwnd)).OrderBy(w => w.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+
+        // Removed entries that none of these open windows belong to.
+        public List<Item> Closed(List<WindowInfo> open)
+        {
+            var found = new HashSet<Item>(Matching.Pair(Settings.Past, open).Select(p => p.Key));
+            return Settings.Past.Where(i => !found.Contains(i)).ToList();
+        }
+
+        // Puts a removed app back on the bar and starts it if possible.
+        public void BringBack(Item i)
+        {
+            Settings.Past.Remove(i);
+            Settings.Items.Add(i);
+            Save();
+            Changed();
+            Launch(i);
+        }
+
+        public void Forget(Item i) { Settings.Past.Remove(i); Save(); }
 
         public void SendActive(Slot slot)
         {
@@ -305,6 +349,8 @@ namespace WindowDock
                 if (i.HiddenByUs) Native.ShowWindow(i.Hwnd, Native.SW_SHOWNOACTIVATE);
             }
             Settings.Items.Remove(i);
+            Unbind(i);
+            Settings.Remember(i);
             SaveHidden();
             Arrange();
             Save();
@@ -613,13 +659,26 @@ namespace WindowDock
 
         public void DragStarted(IntPtr h) { dragging = h; dragStart = Native.FrameRect(h); }
 
-        public void DragEnded(IntPtr h, Point cursor, bool shift)
+        // When the window was dropped on the bar, onBar is the slot there and before the button it goes in front of.
+        public void DragEnded(IntPtr h, Point cursor, bool shift, Slot? onBar, Item before)
         {
             bool known = dragging == h;
             dragging = IntPtr.Zero;
             if (!known || !Native.IsWindow(h)) return;
             Native.MonitorData mon = Monitor;
             Item i = Settings.Items.FirstOrDefault(x => x.Hwnd == h);
+            if (onBar != null && (i == null || Native.FrameRect(h).Size == dragStart.Size))
+            {
+                if (i == null) DockWindow(h, onBar.Value);
+                i = Settings.Items.FirstOrDefault(x => x.Hwnd == h);
+                if (i == null) return;
+                Slot from = i.Slot;
+                Reorder(i, onBar.Value, before);
+                Show(i, true);
+                Reveal(from);
+                Changed();
+                return;
+            }
             if (i == null)
             {
                 if (shift && mon.Work.Contains(cursor)) DockWindow(h, Layout.SlotAt(mon.Work, Settings, Shown(), cursor));
