@@ -1,0 +1,369 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace WindowDock
+{
+    public enum Slot { Left, Right, Side, Top }   // saved by number, so add new ones at the end
+
+    public enum TopSpan { Both, Left, Right }
+    public enum TopReach { Beside, OverSide, OverBar }
+
+    // One docked window. The public properties are saved; the fields are for this run only.
+    public class Item
+    {
+        public string Name { get; set; }
+        public string Exe { get; set; }
+        public long Window { get; set; }       // its handle when last seen, which outlives a restart of the dock
+        public string Class { get; set; }
+        public string Title { get; set; }
+        public string Profile { get; set; }   // Edge/Chrome --user-data-dir, when an app has its own
+        public bool AnyTitle { get; set; }
+        public Slot Slot { get; set; }
+        public double Share { get; set; }     // size next to others in the same panel; 1 is an equal share
+        public int OwnHeight { get; set; }    // height a popup chose for itself; 0 for ordinary windows
+
+        public Item() { Share = 1; }
+
+        [ScriptIgnore] public IntPtr Hwnd;
+        [ScriptIgnore] public uint Pid;
+        [ScriptIgnore] public bool Visible;
+        [ScriptIgnore] public bool Floating;     // dragged to another screen; left alone until shown again
+        [ScriptIgnore] public bool WasShown;     // comes back when the side panel is reopened
+        [ScriptIgnore] public bool HiddenByUs;
+        [ScriptIgnore] public bool RaisedByUs;   // made topmost by the dock, so the dock must undo it
+        [ScriptIgnore] public int LeastWidth;     // set when a window refused to go as narrow as its slot
+        [ScriptIgnore] public int LeastHeight;    // or as short as its part of the side panel
+        [ScriptIgnore] public Rectangle PlacedAt; // where the window ended up when last put in its slot
+        [ScriptIgnore] public Bitmap Icon;
+
+        [ScriptIgnore] public bool Running { get { return Hwnd != IntPtr.Zero; } }
+    }
+
+    public class Settings
+    {
+        public List<Item> Items { get; set; }
+        public double SideFraction { get; set; }
+        [ScriptIgnore] public Slot? Full;      // Left or Right while it fills the screen
+        [ScriptIgnore] public int SideLeast;   // width needed by a side window that will not go narrower
+        public double TopFraction { get; set; }
+        public TopSpan TopOver { get; set; }   // what the Top slot sits above
+        public TopReach TopReach { get; set; } // whether the Top slot stops at the side panel
+        [ScriptIgnore] public int BarWidth;    // of the dock's own bar, when it is at the side
+        public double Split { get; set; }
+        public double BigShare { get; set; }   // what the bigger of Left and Right gets
+        public bool SideFloats { get; set; }
+        public bool DockOnLeft { get; set; }   // which end the Side slot is at, and the bar unless it is on top
+        public bool BarOnTop { get; set; }
+        public string Monitor { get; set; }
+
+        public Settings() { Items = new List<Item>(); SideFraction = 0.22; TopFraction = 0.3; Split = 0.5; BigShare = 0.65; }
+
+        public static Settings Load(string path)
+        {
+            if (!File.Exists(path)) return new Settings();
+            try
+            {
+                var s = new JavaScriptSerializer().Deserialize<Settings>(File.ReadAllText(path)) ?? new Settings();
+                if (s.Items == null) s.Items = new List<Item>();
+                s.SideFraction = Layout.Clamp(s.SideFraction, 0.08, 0.6);
+                s.BigShare = Layout.Clamp(s.BigShare, 0.55, 0.85);
+                foreach (Item i in s.Items) i.Share = Layout.Clamp(i.Share, 0.1, 10);
+                s.TopFraction = Layout.Clamp(s.TopFraction, Layout.TopMin, 0.7);
+                s.Split = Layout.Clamp(s.Split, 0.1, 0.9);
+                return s;
+            }
+            catch (Exception)
+            {
+                // Keep the unreadable file so nothing is lost, and start fresh.
+                File.Copy(path, path + ".bad", true);
+                return new Settings();
+            }
+        }
+
+        public void Save(string path)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, new JavaScriptSerializer().Serialize(this));
+            if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+        }
+    }
+
+    public static class Layout
+    {
+        public static double Clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+        public const double TopMin = 0.04;
+
+        // Side and Top are panels: they can hold several windows and open or close as one.
+        public static bool IsPanel(Slot s) { return s == Slot.Side || s == Slot.Top; }
+
+        // The rectangle of a slot, given which slots have something in them. An empty
+        // panel gives up its space, but Left and Right keep theirs: only the
+        // full-screen button makes one of them take the other's place.
+        public static Rectangle SlotRect(Rectangle work, Settings s, Slot slot, ICollection<Slot> shown)
+        {
+            if (slot == Slot.Side)
+            {
+                int w = SideWidth(work, s);
+                int down = shown.Contains(Slot.Top) && TopCoversSide(s) ? TopHeight(work, s) : 0;
+                return new Rectangle(s.DockOnLeft ? work.Left : work.Right - w, work.Top + down, w, work.Height - down);
+            }
+            Rectangle main = BesideSide(work, s, shown);
+            int cut = (int)Math.Round(main.Width * s.Split);
+            var left = new Rectangle(main.Left, main.Top, cut, main.Height);
+            var right = new Rectangle(main.Left + cut, main.Top, main.Width - cut, main.Height);
+
+            TopSpan over = s.Full == null ? s.TopOver : TopSpan.Both;
+            int h = TopHeight(work, s);
+            if (slot == Slot.Top)
+            {
+                Rectangle r = over == TopSpan.Left ? left : over == TopSpan.Right ? right : main;
+                int from = r.Left, to = r.Right, bar = TopCoversBar(s) ? s.BarWidth : 0;
+                if (TopCoversSide(s) && s.DockOnLeft) from = work.Left - bar;
+                if (TopCoversSide(s) && !s.DockOnLeft) to = work.Right + bar;
+                return new Rectangle(from, r.Top, to - from, h);
+            }
+            Rectangle mine = s.Full == slot ? main : slot == Slot.Left ? left : right;
+            bool under = shown.Contains(Slot.Top) && (over == TopSpan.Both || over.ToString() == slot.ToString());
+            return under ? new Rectangle(mine.Left, mine.Top + h, mine.Width, mine.Height - h) : mine;
+        }
+
+        // Top can only run over the side panel from the slot next to it.
+        static bool TopCoversSide(Settings s)
+        {
+            return s.TopReach != TopReach.Beside && (s.Full != null || s.TopOver != (s.DockOnLeft ? TopSpan.Right : TopSpan.Left));
+        }
+
+        public static bool TopCoversBar(Settings s) { return s.TopReach == TopReach.OverBar && !s.BarOnTop && TopCoversSide(s); }
+
+        static int SideWidth(Rectangle work, Settings s) { return Math.Max((int)Math.Round(work.Width * s.SideFraction), Math.Min(s.SideLeast, work.Width * 6 / 10)); }
+        public static int TopHeight(Rectangle work, Settings s) { return (int)Math.Round(work.Height * s.TopFraction); }
+
+        static Rectangle BesideSide(Rectangle work, Settings s, ICollection<Slot> shown)
+        {
+            if (!shown.Contains(Slot.Side) || s.SideFloats) return work;
+            int w = SideWidth(work, s);
+            return new Rectangle(s.DockOnLeft ? work.Left + w : work.Left, work.Top, work.Width - w, work.Height);
+        }
+
+        // Shares a panel between its windows: Side stacks them, Top puts them side by side.
+        public static Rectangle[] Share(Rectangle r, IList<double> shares, bool across)
+        {
+            var a = new Rectangle[shares.Count];
+            int size = across ? r.Width : r.Height;
+            double total = shares.Sum(), done = 0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                int from = (int)Math.Round(size * done / total);
+                done += shares[i];
+                int len = (int)Math.Round(size * done / total) - from;
+                a[i] = across ? new Rectangle(r.Left + from, r.Top, len, r.Height) : new Rectangle(r.Left, r.Top + from, r.Width, len);
+            }
+            return a;
+        }
+
+        // Raises the shares of windows that need more than they would get, at the cost of
+        // the rest. If the panel is too small for all of them, the shares stay as they are.
+        public static List<double> Fit(IList<double> shares, IList<int> least, int size)
+        {
+            var len = shares.Select(x => size * x / shares.Sum()).ToList();
+            if (least.Sum() > size) return len;
+            var held = new bool[len.Count];
+            while (true)
+            {
+                int n = Enumerable.Range(0, len.Count).Where(i => !held[i] && len[i] < least[i] - 0.5).DefaultIfEmpty(-1).First();
+                if (n < 0) return len;
+                held[n] = true;
+                double room = size - Enumerable.Range(0, len.Count).Where(i => held[i]).Sum(i => (double)least[i]);
+                double rest = Enumerable.Range(0, len.Count).Where(i => !held[i]).Sum(i => shares[i]);
+                for (int i = 0; i < len.Count; i++) len[i] = held[i] ? least[i] : room * shares[i] / rest;
+            }
+        }
+
+        // Stacks the side panel. Popups with a height of their own keep it, as stretching
+        // them only adds blank space, and the other windows share what is left.
+        public static Rectangle[] Stack(Rectangle r, IList<double> shares, IList<int> least, IList<int> own)
+        {
+            int[] flex = Enumerable.Range(0, shares.Count).Where(i => own[i] == 0).ToArray();
+            int room = r.Height - own.Sum();
+            if (room < flex.Length * 100) return Share(r, Fit(shares, least, r.Height), false);
+            var len = own.Select(x => (double)x).ToList();
+            if (flex.Length > 0)
+            {
+                List<double> fit = Fit(flex.Select(i => shares[i]).ToList(), flex.Select(i => least[i]).ToList(), room);
+                for (int k = 0; k < flex.Length; k++) len[flex[k]] = fit[k];
+            }
+            var a = new Rectangle[len.Count];
+            double y = 0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                int from = (int)Math.Round(y);
+                y += len[i];
+                a[i] = new Rectangle(r.Left, r.Top + from, r.Width, (int)Math.Round(y) - from);
+            }
+            return a;
+        }
+
+        // Moves the line between window n and the next one in a panel. Each keeps at least a tenth.
+        public static void MoveLine(IList<Item> items, int n, double by)
+        {
+            double both = items[n].Share + items[n + 1].Share, least = Math.Min(items.Sum(i => i.Share) / 10, both / 2);
+            items[n].Share = Clamp(items[n].Share + by, least, both - least);
+            items[n + 1].Share = both - items[n].Share;
+        }
+
+        // The user resized a docked window sideways: move the divider nearest the edge they dragged.
+        public static bool DragEdge(Rectangle work, Settings s, ICollection<Slot> shown, int from, int to, int near)
+        {
+            Rectangle main = BesideSide(work, s, shown);
+            int splitX = main.Left + (int)Math.Round(main.Width * s.Split);
+            int sideX = s.DockOnLeft ? work.Left + SideWidth(work, s) : work.Right - SideWidth(work, s);
+            int dSplit = s.Full == null ? Math.Abs(from - splitX) : int.MaxValue;
+            int dSide = shown.Contains(Slot.Side) ? Math.Abs(from - sideX) : int.MaxValue;
+            if (Math.Min(dSplit, dSide) > near) return false;
+            if (dSplit <= dSide) s.Split = Clamp((to - main.Left) / (double)main.Width, 0.1, 0.9);
+            else s.SideFraction = Clamp((s.DockOnLeft ? to - work.Left : work.Right - to) / (double)work.Width, 0.08, 0.6);
+            return true;
+        }
+
+        // The same for a drag up or down, which can only move the edge of the Top slot.
+        public static bool DragEdgeDown(Rectangle work, Settings s, ICollection<Slot> shown, int from, int to, int near)
+        {
+            if (!shown.Contains(Slot.Top) || Math.Abs(from - work.Top - TopHeight(work, s)) > near) return false;
+            s.TopFraction = Clamp((to - work.Top) / (double)work.Height, TopMin, 0.7);
+            return true;
+        }
+
+        // Where a dropped window goes. Top counts only while it is open, because
+        // windows are dragged by their title bars, along the top of the screen.
+        public static Slot SlotAt(Rectangle work, Settings s, ICollection<Slot> shown, Point p)
+        {
+            var all = new List<Slot> { Slot.Left, Slot.Right, Slot.Side };
+            if (shown.Contains(Slot.Top)) all.Add(Slot.Top);
+            foreach (Slot k in new[] { Slot.Side, Slot.Top, Slot.Left })
+                if (all.Contains(k) && SlotRect(work, s, k, all).Contains(p)) return k;
+            return Slot.Right;
+        }
+    }
+
+    public class WindowInfo
+    {
+        public IntPtr Hwnd;
+        public uint Pid;
+        public string Title, Class, Exe, Profile;
+        public bool Shown;
+        public bool Locked;   // runs as administrator and the dock does not
+    }
+
+    public static class Matching
+    {
+        static readonly string[] Browsers = { "msedge", "chrome", "firefox", "brave", "vivaldi", "opera" };
+
+        public static string ExeName(string path)
+        {
+            int i = (path ?? "").LastIndexOfAny(new[] { '\\', '/' });
+            string n = (path ?? "").Substring(i + 1);
+            return n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? n.Substring(0, n.Length - 4) : n;
+        }
+
+        public static bool IsBrowser(string exe) { return Browsers.Contains(ExeName(exe).ToLowerInvariant()); }
+
+        // Ordinary browser windows end their title with the browser's name. App
+        // windows (no tabs or address bar) do not, and count as their own app.
+        public static bool IsBrowserWindow(string exe, string title)
+        {
+            return IsBrowser(exe) && Regex.IsMatch(title ?? "", @"(Edge|Chrome|Firefox|Firefox Private Browsing|Brave|Vivaldi|Opera)\W*$");
+        }
+
+        // .NET apps put a code that changes from run to run in their class name.
+        public static string StableClass(string c)
+        {
+            c = c ?? "";
+            if (c.StartsWith("WindowsForms10.")) return "WindowsForms10";
+            return c.StartsWith("HwndWrapper[") ? "HwndWrapper" : c;
+        }
+
+        static string Loose(string t) { return Regex.Replace(t ?? "", @"[\d.,%+\-$()\s]+", " ").Trim().ToLowerInvariant(); }
+
+        // Many apps title their windows "document - app". This is the part that stays the same.
+        static string Ending(string t)
+        {
+            Match m = Regex.Match(t ?? "", @"\s[-\u2013\u2014]\s([^\u2013\u2014]*?)$", RegexOptions.RightToLeft);
+            return m.Success ? m.Groups[1].Value.Trim() : "";
+        }
+
+        // Store apps, and some others, run from a folder named after their version,
+        // so the path changes with every update.
+        static string Unversioned(string path)
+        {
+            string p = Regex.Replace(path ?? "", @"(\\WindowsApps\\[^\\_]+_)\d+(\.\d+)+(?=_)", "$1*", RegexOptions.IgnoreCase);
+            return Regex.Replace(p, @"\\app-\d+(\.\d+)+(?=\\)", @"\app-*", RegexOptions.IgnoreCase);
+        }
+
+        public static bool SamePath(string a, string b)
+        {
+            return string.Equals(Unversioned(a), Unversioned(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool SameApp(Item i, WindowInfo w)
+        {
+            return SamePath(i.Exe, w.Exe)
+                && string.Equals(i.Profile ?? "", w.Profile ?? "", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static Item FromWindow(WindowInfo w, Slot slot)
+        {
+            bool browser = IsBrowserWindow(w.Exe, w.Title);
+            string name = browser ? ExeName(w.Exe) : w.Title;
+            if (string.Equals(Ending(w.Title), ExeName(w.Exe), StringComparison.OrdinalIgnoreCase)) name = Ending(w.Title);
+            if (name == "msedge") name = "Edge";
+            if (name.Length > 0) name = char.ToUpper(name[0]) + name.Substring(1);
+            return new Item
+            {
+                Name = name, Exe = w.Exe, Class = StableClass(w.Class), Title = w.Title, Profile = w.Profile ?? "", Slot = slot,
+                AnyTitle = browser || !string.IsNullOrEmpty(w.Profile)
+            };
+        }
+
+        // Some programs keep a working window off the screen and capture it for a
+        // small display, as HYTE Nexus does for LCD panels. Moving or resizing one
+        // breaks that picture.
+        public static bool KeptOffScreen(string cls, bool toolWindow, Rectangle r, IEnumerable<Rectangle> screens)
+        {
+            return (cls ?? "").StartsWith("Nexus.Overlay.") || (toolWindow && !screens.Any(s => s.IntersectsWith(r)));
+        }
+
+        // Pairs waiting items with open windows, surest matches first. The last
+        // round accepts a changed title only if it leaves no doubt which window it is.
+        public static List<KeyValuePair<Item, WindowInfo>> Pair(List<Item> items, List<WindowInfo> windows)
+        {
+            var result = new List<KeyValuePair<Item, WindowInfo>>();
+            var waiting = new List<Item>(items);
+            var free = new List<WindowInfo>(windows);
+            var rounds = new Func<Item, WindowInfo, bool>[]
+            {
+                (i, w) => i.Window != 0 && i.Window == w.Hwnd.ToInt64(),
+                (i, w) => i.Title == w.Title,
+                (i, w) => Loose(i.Title).Length > 2 && Loose(i.Title) == Loose(w.Title),
+                (i, w) => !IsBrowser(i.Exe) && Ending(i.Title).Length > 2 && Ending(i.Title) == Ending(w.Title),
+                (i, w) => i.AnyTitle && IsBrowserWindow(i.Exe, i.Title) == IsBrowserWindow(w.Exe, w.Title)
+            };
+            foreach (var ok in rounds)
+                foreach (Item i in waiting.ToArray())
+                {
+                    WindowInfo hit = free.FirstOrDefault(w => SameApp(i, w) && i.Class == StableClass(w.Class) && ok(i, w));
+                    if (hit == null) continue;
+                    result.Add(new KeyValuePair<Item, WindowInfo>(i, hit));
+                    waiting.Remove(i);
+                    free.Remove(hit);
+                }
+            return result;
+        }
+    }
+}

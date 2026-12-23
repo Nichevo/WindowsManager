@@ -1,0 +1,11 @@
+# Built programs
+*.exe
+*.pdb
+
+# The dock's own data: window titles and program paths
+settings.json*
+hidden.txt
+errors.log
+backup-*/
+crash-*/
+*.png
