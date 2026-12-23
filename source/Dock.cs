@@ -17,7 +17,9 @@ namespace WindowDock
         readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
         readonly Dictionary<uint, string> exes = new Dictionary<uint, string>();
         readonly Dictionary<uint, string> profiles = new Dictionary<uint, string>();
+        readonly Dictionary<uint, bool> locked = new Dictionary<uint, bool>();
         DateTime quietUntil;   // ignore state changes the dock itself just caused
+        DateTime nextLook, nextTabs;
         IntPtr dragging;
         Rectangle dragStart;
 
@@ -62,13 +64,13 @@ namespace WindowDock
         }
 
         public IEnumerable<Item> In(Slot s) { return Settings.Items.Where(i => i.Slot == s); }
-        IEnumerable<Item> Placed(Slot s) { return In(s).Where(i => i.Visible && !i.Floating); }
+        IEnumerable<Item> Placed(Slot s) { return In(s).Where(InPlace); }
         public bool IsOpen(Slot s) { return In(s).Any(i => i.Visible); }
 
-        List<Slot> Shown()
-        {
-            return Settings.Items.Where(i => i.Visible && !i.Floating).Select(i => i.Slot).Distinct().ToList();
-        }
+        // On screen in its slot, as opposed to dragged away or opened from Hold.
+        static bool InPlace(Item i) { return i.Visible && !i.Floating && i.Slot != Slot.Hold; }
+
+        List<Slot> Shown() { return Settings.Items.Where(InPlace).Select(i => i.Slot).Distinct().ToList(); }
 
         // ---- finding windows ----
 
@@ -93,7 +95,7 @@ namespace WindowDock
                 return true;
             }, IntPtr.Zero);
             var live = new HashSet<uint>(list.Select(w => w.Pid));
-            foreach (uint p in exes.Keys.Where(p => !live.Contains(p)).ToArray()) { exes.Remove(p); profiles.Remove(p); }
+            foreach (uint p in exes.Keys.Where(p => !live.Contains(p)).ToArray()) { exes.Remove(p); profiles.Remove(p); locked.Remove(p); }
             return list;
         }
 
@@ -104,7 +106,9 @@ namespace WindowDock
             if (!exes.TryGetValue(pid, out exe)) exes[pid] = exe = Native.ProcessPath(pid);
             string profile = "";
             if (Matching.IsBrowser(exe) && !profiles.TryGetValue(pid, out profile)) profiles[pid] = profile = BrowserProfile(pid);
-            return new WindowInfo { Hwnd = h, Pid = pid, Title = title, Class = Native.Class(h), Exe = exe, Profile = profile ?? "", Shown = !Native.IsIconic(h), Locked = Native.Locked(h) };
+            bool admin;   // asked once per program, as a window that hangs would keep the dock waiting
+            if (!locked.TryGetValue(pid, out admin) && !Native.IsHungAppWindow(h)) locked[pid] = admin = Native.Locked(h);
+            return new WindowInfo { Hwnd = h, Pid = pid, Title = title, Class = Native.Class(h), Exe = exe, Profile = profile ?? "", Shown = !Native.IsIconic(h), Locked = admin };
         }
 
         // Some apps are really an Edge window with a profile folder of
@@ -134,18 +138,36 @@ namespace WindowDock
         {
             if (dragging != IntPtr.Zero) return;
             bool changed = false, relayout = false;
+            if (DateTime.UtcNow > nextTabs)   // in case Windows put a button back
+            {
+                nextTabs = DateTime.UtcNow.AddSeconds(30);
+                foreach (Item i in Settings.Items) i.TabTries = Math.Max(i.TabTries, 1);
+            }
+            IntPtr front = Native.GetForegroundWindow();
+            bool desktop = front == IntPtr.Zero || Native.Class(front) == "WorkerW" || Native.Class(front) == "Progman";   // "Show desktop" minimised everything
             foreach (Item i in Settings.Items.Where(i => i.Running).ToArray())
             {
                 if (!Native.IsWindow(i.Hwnd) || Native.Pid(i.Hwnd) != i.Pid)
                 {
-                    relayout |= i.Visible;
-                    Unbind(i);
+                    relayout |= InPlace(i);
+                    WindowClosed(i);
                     changed = true;
                     continue;
                 }
+                KeepTab(i);
+                int unread = Matching.Unread(Native.Title(i.Hwnd));
+                if (unread > i.Unread && !i.Alert && front != i.Hwnd) changed = i.Alert = true;
+                i.Unread = unread;
                 if (DateTime.UtcNow < quietUntil) continue;
                 bool now = OnScreen(i.Hwnd);
-                if (now && i.HiddenByUs && Native.GetForegroundWindow() != i.Hwnd) { HideWindow(i); continue; }   // the app put it back by itself
+                if (now && i.HiddenByUs && front != i.Hwnd) { HideWindow(i); continue; }   // the app put it back by itself
+                if (i.Slot == Slot.Hold)
+                {
+                    bool put = !now && !i.HiddenByUs && !desktop;   // minimising one puts it away
+                    if (put) HideWindow(i); else if (now && !i.Visible) Show(i, true); else continue;
+                    changed = true;
+                    continue;
+                }
                 if (now && i.Visible) relayout |= Drifted(i);
                 if (now == i.Visible) continue;
                 changed = true;
@@ -154,20 +176,40 @@ namespace WindowDock
                 relayout = true;
             }
 
-            List<Item> waiting = Settings.Items.Where(i => !i.Running || (!i.Visible && !i.HiddenByUs && !Native.IsWindowVisible(i.Hwnd))).ToList();
-            if (waiting.Count > 0)
+            List<Item> waiting = Settings.Items.Where(i => !(i.Ended && i.IsHeldTerminal) && (!i.Running || (!i.Visible && !i.HiddenByUs && !Native.IsWindowVisible(i.Hwnd)))).ToList();
+            if (waiting.Count > 0 || Settings.HoldTerminals)
             {
                 var taken = new HashSet<IntPtr>(Settings.Items.Where(i => i.Running).Select(i => i.Hwnd));
-                foreach (var pair in Matching.Pair(waiting, OpenWindows().Where(w => !w.Locked && !taken.Contains(w.Hwnd)).ToList()))
+                List<WindowInfo> free = OpenWindows().Where(w => !w.Locked && !taken.Contains(w.Hwnd)).ToList();
+                foreach (var pair in Matching.Pair(waiting, free))
                 {
+                    bool same = pair.Key.Window == pair.Value.Hwnd.ToInt64();
                     Bind(pair.Key, pair.Value);
+                    free.Remove(pair.Value);
                     changed = true;
-                    if (pair.Value.Shown) Show(pair.Key, true);
+                    if (pair.Key.Slot == Slot.Hold) Rejoin(pair.Key, same && pair.Key.Away);
+                    else if (pair.Value.Shown) Show(pair.Key, true);
                 }
+                // A terminal can't be started again by the dock, so a closed one is not worth a button.
+                if (Settings.Items.RemoveAll(i => i.IsHeldTerminal && !i.Running && !i.Ended) > 0) { changed = true; Save(); }
+                if (Settings.HoldTerminals && !desktop)
+                    foreach (WindowInfo w in free.Where(w => !w.Shown && Matching.IsTerminal(w.Class))) { Add(w, Slot.Hold); changed = true; }
             }
+            Item seen = Whose(front);
+            if (seen != null && seen.Alert) { seen.Alert = false; changed = true; }
+            changed |= Look();
             EndEmptyFull();
             if (relayout) Arrange();
             if (changed) Changed();
+        }
+
+        void WindowClosed(Item i)
+        {
+            bool away = i.Slot == Slot.Hold && i.Away;
+            Unbind(i);
+            i.Away = false;
+            i.Ended = away;   // the user could not have seen it go
+            if (away) i.News = "Closed at " + DateTime.Now.ToShortTimeString();
         }
 
         // Some popups manage their own size and place, and move back now
@@ -194,7 +236,10 @@ namespace WindowDock
             bool updated = i.Exe != w.Exe || i.Window != w.Hwnd.ToInt64();
             i.Exe = w.Exe;
             i.Window = w.Hwnd.ToInt64();
-            i.Visible = i.HiddenByUs = i.RaisedByUs = i.Floating = false;
+            i.Visible = i.HiddenByUs = i.RaisedByUs = i.Floating = i.Alert = i.Ended = i.TabGone = false;
+            i.News = null;
+            i.Unread = Matching.Unread(w.Title);
+            i.TabTries = 3;
             if (Native.Resizable(w.Hwnd)) i.OwnHeight = 0;
             else if (i.OwnHeight == 0 && w.Shown) i.OwnHeight = Native.FrameRect(w.Hwnd).Height;
             Bitmap icon = Native.WindowIcon(w.Hwnd, w.Exe);
@@ -205,7 +250,11 @@ namespace WindowDock
         static void Unbind(Item i)
         {
             i.Hwnd = IntPtr.Zero;
-            i.Visible = i.HiddenByUs = i.RaisedByUs = i.Floating = false;
+            i.Visible = i.HiddenByUs = i.RaisedByUs = i.Floating = i.Alert = i.TabGone = i.Hung = false;
+            i.News = null;
+            i.Program = "";
+            i.Busy = null;
+            i.Shells = new uint[0];
         }
 
         // ---- docking ----
@@ -213,21 +262,23 @@ namespace WindowDock
         public Item Add(WindowInfo w, Slot slot)
         {
             Item i = Settings.Items.FirstOrDefault(x => x.Hwnd == w.Hwnd);
-            if (i == null)
+            if (i != null)
             {
-                i = Before(w);
-                if (i != null) Settings.Past.Remove(i); else i = Matching.FromWindow(w, slot);
-                i.Title = w.Title;
-                int same = Settings.Items.Count(x => x.Name == i.Name || x.Name.StartsWith(i.Name + " "));
-                if (same > 0) i.Name += " " + (same + 1);
-                Settings.Items.Add(i);
-                Bind(i, w);
+                if (slot == Slot.Hold && i.Slot == slot) HideWindow(i); else MoveTo(i, slot);
+                return i;
             }
-            Slot from = i.Slot;
+            i = Before(w);
+            if (i != null) Settings.Past.Remove(i); else i = Matching.FromWindow(w, slot);
+            i.Title = w.Title;
+            i.OffTaskbar |= Settings.OffTaskbar;
+            int same = Settings.Items.Count(x => x.Name == i.Name || x.Name.StartsWith(i.Name + " "));
+            if (same > 0) i.Name += " " + (same + 1);
+            Settings.Items.Add(i);
+            Bind(i, w);
             FitTop(i, slot);
             i.Slot = slot;
-            Show(i, true);
-            Reveal(from);
+            if (slot == Slot.Hold) HideWindow(i); else Show(i, true);
+            KeepTab(i);
             Save();
             return i;
         }
@@ -243,7 +294,7 @@ namespace WindowDock
             Rectangle at = w.Shown ? Native.FrameRect(w.Hwnd) : Rectangle.Empty;
             Item before = Before(w);
             Slot slot = Matching.Suggest(w, before, Settings.Items.Concat(Settings.Past), at, Monitor.Work);
-            if (before != null || Layout.IsPanel(slot)) return slot;
+            if (before != null || slot == Slot.Hold || Layout.IsPanel(slot)) return slot;
             Slot other = slot == Slot.Left ? Slot.Right : Slot.Left;
             return In(slot).Any() && !In(other).Any() ? other : slot;   // fill the empty half first
         }
@@ -297,9 +348,20 @@ namespace WindowDock
         public void MoveTo(Item i, Slot slot)
         {
             Slot from = i.Slot;
+            bool shown = i.Visible;
+            if (from == Slot.Hold && slot != from)
+            {
+                i.Name = i.Label;
+                i.News = null;
+                i.Program = "";
+                i.Busy = null;
+                i.Hung = false;
+            }
             FitTop(i, slot);
             i.Slot = slot;
-            if (i.Visible) { Show(i, true); Reveal(from); }
+            if (slot == Slot.Hold) { if (from != slot) HideWindow(i); }
+            else if (shown || from == Slot.Hold) Show(i, true);
+            if (shown) Reveal(from);
             Arrange();
             Save();
             Changed();
@@ -315,7 +377,7 @@ namespace WindowDock
         // When the shown window has moved out of Left or Right, bring up one waiting behind it.
         void Reveal(Slot slot)
         {
-            if (Layout.IsPanel(slot) || IsOpen(slot)) return;
+            if (slot == Slot.Hold || Layout.IsPanel(slot) || IsOpen(slot)) return;
             Item next = In(slot).FirstOrDefault(i => i.Running);
             if (next != null) Show(next, false);
         }
@@ -346,11 +408,14 @@ namespace WindowDock
             if (i.Running)
             {
                 Lower(i);
-                if (i.HiddenByUs) Native.ShowWindow(i.Hwnd, Native.SW_SHOWNOACTIVATE);
+                if (i.Slot == Slot.Hold) Show(i, true);   // so the user sees where it is
+                else if (i.HiddenByUs) Native.ShowWindow(i.Hwnd, Native.SW_SHOWNOACTIVATE);
+                ReturnTab(i);
             }
             Settings.Items.Remove(i);
             Unbind(i);
-            Settings.Remember(i);
+            i.Ended = i.Away = false;
+            if (!i.IsHeldTerminal) Settings.Remember(i);
             SaveHidden();
             Arrange();
             Save();
@@ -363,8 +428,17 @@ namespace WindowDock
         // off by itself, unless the user asks for only this one.
         public void Toggle(Item i, bool only)
         {
+            if (i.Ended) { Clear(i); return; }
             if (!i.Running) { Launch(i); return; }
-            if (i.Visible && !i.Floating && !(only && Placed(i.Slot).Count() > 1)) Hide(i); else Show(i, !only);
+            bool look = i.WantsYou;   // then a click goes to the window, even if it is already showing
+            i.Alert = false;
+            if (i.Slot == Slot.Hold ? i.Visible && !look && Native.GetForegroundWindow() == i.Hwnd
+                : i.Visible && !look && !i.Floating && !(only && Placed(i.Slot).Count() > 1)) Hide(i);
+            else
+            {
+                Show(i, !only);
+                if (look) Native.SetForegroundWindow(i.Hwnd);
+            }
             Changed();
         }
 
@@ -373,6 +447,7 @@ namespace WindowDock
         public void Show(Item i, bool alongside)
         {
             if (!Reachable(i)) return;
+            if (i.Slot == Slot.Hold) { Open(i); return; }
             Quiet();
             // They count as gone from here on, but stay up until this window covers them.
             Item[] leaving = alongside && Layout.IsPanel(i.Slot) ? new Item[0]
@@ -387,7 +462,7 @@ namespace WindowDock
             i.Visible = true;
             if (Native.IsZoomed(i.Hwnd)) Native.ShowWindow(i.Hwnd, Native.SW_RESTORE);
             else if (!OnScreen(i.Hwnd)) Native.ShowWindow(i.Hwnd, Native.SW_SHOWNOACTIVATE);
-            i.HiddenByUs = false;
+            i.HiddenByUs = i.Away = false;
             SaveHidden();
             Arrange();
             Raise(i);
@@ -399,6 +474,8 @@ namespace WindowDock
         public void Opened(IntPtr h)
         {
             if (dragging != IntPtr.Zero) return;
+            Item seen = Native.GetForegroundWindow() == h ? Whose(h) : null;
+            if (seen != null && seen.Alert) { seen.Alert = false; Changed(); }
             Item i = Settings.Items.FirstOrDefault(x => x.Running && x.Hwnd == h);
             if (i == null || i.Visible || !OnScreen(h)) return;
             if (i.HiddenByUs && Native.GetForegroundWindow() != h) return;   // it only showed itself
@@ -409,6 +486,7 @@ namespace WindowDock
         public void Hide(Item i)
         {
             HideWindow(i);
+            if (i.Slot == Slot.Hold) return;
             EndEmptyFull();
             Arrange();
         }
@@ -419,7 +497,13 @@ namespace WindowDock
             Quiet();
             Lower(i);
             i.Visible = false;
-            if (Native.CanMinimize(i.Hwnd))
+            if (i.Slot == Slot.Hold)
+            {
+                i.Away = true;
+                nextLook = DateTime.MinValue;   // show its state at once
+                Save();
+            }
+            else if (Native.CanMinimize(i.Hwnd))
             {
                 // Plain minimising also brings some other window forward, which must
                 // not happen when the user is already in another one.
@@ -450,7 +534,7 @@ namespace WindowDock
         Item Active()
         {
             IntPtr h = Native.GetAncestor(Native.GetForegroundWindow(), 2);
-            return Settings.Items.FirstOrDefault(x => x.Running && x.Hwnd == h);
+            return Settings.Items.FirstOrDefault(x => x.Running && x.Hwnd == h && x.Slot != Slot.Hold);
         }
 
         // Swaps the window in use for the next one that shares its slot.
@@ -493,6 +577,167 @@ namespace WindowDock
             Changed();
         }
 
+        // ---- Hold: windows that wait out of sight ----
+
+        // A window that belongs in Hold was found. It goes back out of sight if the user left
+        // it there or it is minimised, but one that has just been started should not vanish.
+        void Rejoin(Item i, bool away)
+        {
+            i.Away = away;
+            i.Visible = OnScreen(i.Hwnd);
+            if (away || !i.Visible) HideWindow(i);
+        }
+
+        // Opens it where it was, ready to type in.
+        void Open(Item i)
+        {
+            Quiet();
+            i.Visible = true;
+            i.HiddenByUs = i.Away = false;
+            i.News = null;
+            if (!OnScreen(i.Hwnd)) Native.ShowWindow(i.Hwnd, Native.IsIconic(i.Hwnd) ? Native.SW_RESTORE : Native.SW_SHOW);
+            Native.SetForegroundWindow(i.Hwnd);
+            SaveHidden();
+            Save();
+        }
+
+        public void PutAllAway()
+        {
+            foreach (Item i in In(Slot.Hold).Where(i => i.Visible).ToArray()) HideWindow(i);
+            Changed();
+        }
+
+        public List<WindowInfo> LooseTerminals() { return Undocked().Where(w => !w.Locked && Matching.IsTerminal(w.Class)).ToList(); }
+
+        public void HoldAllTerminals()
+        {
+            foreach (WindowInfo w in LooseTerminals()) Add(w, Slot.Hold);
+            Changed();
+        }
+
+        // The user has seen that it closed.
+        void Clear(Item i)
+        {
+            i.Ended = false;
+            i.News = null;
+            if (i.IsHeldTerminal) { Settings.Items.Remove(i); Save(); } else Launch(i);
+            Changed();
+        }
+
+        // Every few seconds: what each held window is doing.
+        bool Look()
+        {
+            if (DateTime.UtcNow < nextLook) return false;
+            nextLook = DateTime.UtcNow.AddSeconds(3);
+            bool changed = false;
+            List<Native.ProcessData> all = null;
+            Dictionary<IntPtr, List<uint>> tabs = null;
+            foreach (Item i in In(Slot.Hold).Where(i => i.Running))
+            {
+                bool hung = Native.IsHungAppWindow(i.Hwnd);
+                changed |= hung != i.Hung;
+                i.Hung = hung;
+                if (!i.IsHeldTerminal) continue;
+                string title = Native.Title(i.Hwnd);
+                changed |= title != i.Title;
+                i.Title = title;
+                if (all == null) { all = Native.Processes(); tabs = Native.TerminalTabs(); }
+                List<uint> shells;
+                if (!tabs.TryGetValue(i.Hwnd, out shells))
+                    shells = i.Class == "ConsoleWindowClass" ? new List<uint> { i.Pid }
+                        : i.Class == "CASCADIA_HOSTING_WINDOW_CLASS" ? new List<uint>()   // one process has all its windows
+                        : all.Where(p => p.Parent == i.Pid).Select(p => p.Pid).ToList();
+                i.Shells = shells.ToArray();
+                string program = string.Join(", ", shells.Select(p => Matching.ProgramIn(p, all, Younger)).Where(p => p != "").Distinct());
+                // A program that turned a spinner is not working once that has gone.
+                bool? busy = program == "" ? null : Matching.Busy(title) ?? (i.Busy != null && program == i.Program ? false : (bool?)null);
+                bool stopped = i.Program != "" && program == "", waits = i.Busy == true && busy == false;
+                if (!stopped && !waits) i.QuietLooks = 0;
+                else if (++i.QuietLooks < 2) continue;   // maybe only between two steps
+                if (program == i.Program && busy == i.Busy) continue;
+                string time = DateTime.Now.ToShortTimeString();
+                i.News = !i.Away ? null : stopped ? i.Program + " stopped at " + time : waits ? program + " has been waiting since " + time : null;
+                i.Program = program;
+                i.Busy = busy;
+                changed = true;
+            }
+            return changed;
+        }
+
+        static bool Younger(uint child, uint parent)
+        {
+            long c = Native.Started(child), p = Native.Started(parent);
+            return c == 0 || p == 0 || c >= p;
+        }
+
+        // ---- alerts ----
+
+        // An app asks for attention by flashing one of its windows. Windows passes that on
+        // even for a window that is hidden or has no button on its taskbar.
+        public void Flashed(IntPtr h)
+        {
+            Item i = Whose(h);
+            if (i == null || i.Alert || Whose(Native.GetForegroundWindow()) == i) return;
+            i.Alert = true;
+            Changed();
+        }
+
+        // The docked window that this one is, belongs to, or comes from.
+        Item Whose(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return null;
+            IntPtr owner = Native.GetAncestor(h, 3);
+            Item i = Settings.Items.FirstOrDefault(x => x.Running && (x.Hwnd == h || x.Hwnd == owner));
+            if (i != null) return i;
+            uint pid = Native.Pid(h);
+            List<Item> same = Settings.Items.Where(x => x.Running && x.Pid == pid).ToList();
+            // Browsers and terminals run many windows in one process, which have nothing to do with each other.
+            return same.Count == 1 && !Matching.IsBrowser(same[0].Exe) && !Matching.IsTerminal(same[0].Class) ? same[0] : null;
+        }
+
+        // ---- buttons on Windows' own taskbar ----
+
+        // Takes the button away, or gives it back once the user wants it again. A request
+        // made while a window is still opening can get lost, so it is made a few times.
+        void KeepTab(Item i)
+        {
+            if (!Native.IsWindowVisible(i.Hwnd) || !Native.HasTab(i.Hwnd)) return;
+            if (!i.OffTaskbar) ReturnTab(i);
+            else if (i.TabTries > 0)
+            {
+                i.TabTries--;
+                i.TabGone = true;
+                Native.SetTab(i.Hwnd, false);
+            }
+        }
+
+        static void ReturnTab(Item i)
+        {
+            if (i.TabGone && Native.IsWindowVisible(i.Hwnd)) { Native.SetTab(i.Hwnd, true); i.TabGone = false; }
+        }
+
+        public void SetOffTaskbar(Item i, bool off)
+        {
+            i.OffTaskbar = off;
+            i.TabTries = 3;
+            if (i.Running) KeepTab(i);
+            Save();
+        }
+
+        // For every docked window, and those added later.
+        public void SetAllOffTaskbar(bool off)
+        {
+            Settings.OffTaskbar = off;
+            foreach (Item i in Settings.Items) SetOffTaskbar(i, off);
+        }
+
+        // Explorer restarted, and puts every window on its new taskbar in the next moments.
+        public void TaskbarRestarted()
+        {
+            Native.ForgetTaskbar();
+            foreach (Item i in Settings.Items) i.TabTries = 10;
+        }
+
         // ---- giving one window the whole screen ----
 
         List<Item> aside = new List<Item>();   // what was hidden to make room, to put back after
@@ -515,7 +760,7 @@ namespace WindowDock
                 if (main == null) Notice("Nothing in the " + slot + " slot is open yet.");
                 else
                 {
-                    aside = Settings.Items.Where(i => i != main && i.Visible && !i.Floating).ToList();
+                    aside = Settings.Items.Where(i => i != main && InPlace(i)).ToList();
                     foreach (Item i in aside) HideWindow(i);
                     Settings.Full = slot;
                     Show(main, false);
@@ -533,7 +778,7 @@ namespace WindowDock
         void PutBack()
         {
             Settings.Full = null;
-            foreach (Item i in aside.Where(i => i.Running && !i.Visible)) Show(i, true);
+            foreach (Item i in aside.Where(i => i.Running && !i.Visible && i.Slot != Slot.Hold)) Show(i, true);
             aside.Clear();
         }
 
@@ -674,9 +919,18 @@ namespace WindowDock
                 if (i == null) return;
                 Slot from = i.Slot;
                 Reorder(i, onBar.Value, before);
-                Show(i, true);
-                Reveal(from);
+                if (onBar == Slot.Hold) HideWindow(i);
+                else
+                {
+                    Show(i, true);
+                    Reveal(from);
+                }
                 Changed();
+                return;
+            }
+            if (i != null && i.Slot == Slot.Hold)   // an open one can be anywhere
+            {
+                if (shift && mon.Work.Contains(cursor)) MoveTo(i, Layout.SlotAt(mon.Work, Settings, Shown(), cursor));
                 return;
             }
             if (i == null)
@@ -775,9 +1029,13 @@ namespace WindowDock
                 long h; uint pid;
                 if (p.Length != 2 || !long.TryParse(p[0], out h) || !uint.TryParse(p[1], out pid)) continue;
                 IntPtr hwnd = new IntPtr(h);
-                if (Native.IsWindow(hwnd) && Native.Pid(hwnd) == pid) Native.ShowWindow(hwnd, Native.SW_SHOWNOACTIVATE);
+                if (!Native.IsWindow(hwnd) || Native.Pid(hwnd) != pid) continue;
+                Item held = Settings.Items.FirstOrDefault(i => i.Slot == Slot.Hold && i.Away && i.Window == h);
+                if (held == null) { Native.ShowWindow(hwnd, Native.SW_SHOWNOACTIVATE); continue; }
+                Bind(held, Describe(hwnd, Native.Title(hwnd)));   // it can stay out of sight
+                held.HiddenByUs = true;
             }
-            File.Delete(hiddenPath);
+            SaveHidden();
         }
 
         public void Release()
@@ -786,7 +1044,9 @@ namespace WindowDock
             foreach (Item i in Settings.Items.Where(Reachable))
             {
                 Lower(i);
-                if (i.HiddenByUs) { Native.ShowWindow(i.Hwnd, Native.SW_SHOWNOACTIVATE); i.HiddenByUs = false; }
+                // Held windows go to Windows' taskbar rather than all over the screen.
+                if (i.HiddenByUs) { Native.ShowWindow(i.Hwnd, i.Slot == Slot.Hold ? Native.SW_SHOWMINNOACTIVE : Native.SW_SHOWNOACTIVATE); i.HiddenByUs = false; }
+                ReturnTab(i);
             }
             SaveHidden();
         }

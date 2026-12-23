@@ -14,6 +14,7 @@ You need Windows 10 or 11 (64-bit). The compiler and .NET Framework 4.8 come wit
 
 - **Left** and **Right** show one window at a time. Several apps can share a slot, and you can flick between them.
 - **Side** and **Top** are panels that can show several windows at once. Drag an edge to resize them, and drag buttons on the bar to change the order.
+- **Hold** is not a place on the screen. Its windows wait out of sight, and open where they were when you click their name.
 
 ## Add a window
 
@@ -22,6 +23,31 @@ You need Windows 10 or 11 (64-bit). The compiler and .NET Framework 4.8 come wit
 - Windows you remove from the dock are remembered with their name and slot. If they are closed, they are listed under "In the dock before", and a click brings them back.
 
 Hold Shift while you drag a window to drop it into the slot under the mouse. Right-click a button on the bar for more choices, or click the menu button for settings.
+
+## Terminals in Hold
+
+Hold is meant for windows that should keep running without being in the way, such as terminals. A terminal goes there when you minimise it (you can turn that off by right-clicking HOLD). Click its name to open it, and click again or minimise it to put it away.
+
+The mark in front of the name shows how it is doing:
+
+| Mark | Means |
+| --- | --- |
+| Green dot | A program is running in it, or working |
+| Green ring | No program is running in it, or the program is waiting for you |
+| Yellow dot | Not responding |
+| Red cross | It closed while it was out of sight |
+
+A red dot appears beside the name when the program stops or starts waiting for you while the terminal is out of sight. The dock can only tell that a program is waiting if it shows a spinner in the title while it works, as Claude Code does.
+
+## Alerts and previews
+
+- A red dot on a button means the app wants your attention: it flashed its window, or the number in its title went up, as in "(3) Chat". Click the button to go to that window.
+- Point at a button to see a live picture of its window. For a terminal in Hold you see the last lines of its text.
+
+## Less clutter
+
+- Right-click a button and choose "Keep off Windows' taskbar" to take that window's button off the taskbar, or use the menu to do it for every docked window. Alt+Tab still finds the window. An icon that is pinned to the taskbar stays there until you unpin it.
+- Apps that aren't open are tucked away. Click "2 not open" near the end of the bar to show or hide them.
 
 ## Keyboard shortcuts
 
@@ -33,12 +59,14 @@ All of these use Ctrl+Alt.
 | D | Open or close the Side panel |
 | T | Open or close the Top panel |
 | Left, Right, Down, Up | Send the current window to Left, Right, Side or Top |
+| H | Put the current window in Hold |
 | ` | Flick to the next window that shares the slot |
 | B | Give the current side more room, or even them up |
 | F | Fill the screen with the current side, or put it back |
 
 ## Good to know
 
+- Windows in Hold are hidden from the taskbar and from Alt+Tab. When you quit the dock, it puts them back on the taskbar. If it was ended by force, start it again to get them back.
 - Windows won't let the dock move apps that run as administrator, such as Task Manager. Choose "Restart as administrator" in the menu if you want to dock those.
 - Settings are saved in `%APPDATA%\WindowDock`. They include window titles and program paths, so don't share or commit them.
 - The dock makes no network connections.

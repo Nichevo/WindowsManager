@@ -8,7 +8,9 @@ using System.Web.Script.Serialization;
 
 namespace WindowDock
 {
-    public enum Slot { Left, Right, Side, Top }   // saved by number, so add new ones at the end
+    // Hold is not a place on the screen: its windows wait out of sight, and open
+    // where they were. Saved by number, so add new ones at the end.
+    public enum Slot { Left, Right, Side, Top, Hold }
 
     public enum TopSpan { Both, Left, Right }
     public enum TopReach { Beside, OverSide, OverBar }
@@ -26,6 +28,9 @@ namespace WindowDock
         public Slot Slot { get; set; }
         public double Share { get; set; }     // size next to others in the same panel; 1 is an equal share
         public int OwnHeight { get; set; }    // height a popup chose for itself; 0 for ordinary windows
+        public bool Named { get; set; }       // the user chose the name, so it doesn't follow the title
+        public bool OffTaskbar { get; set; }  // no button on Windows' own taskbar
+        public bool Away { get; set; }        // in Hold and out of sight
 
         public Item() { Share = 1; }
 
@@ -40,8 +45,24 @@ namespace WindowDock
         [ScriptIgnore] public int LeastHeight;    // or as short as its part of the side panel
         [ScriptIgnore] public Rectangle PlacedAt; // where the window ended up when last put in its slot
         [ScriptIgnore] public Bitmap Icon;
+        [ScriptIgnore] public bool Alert;         // wants attention, and has not been looked at since
+        [ScriptIgnore] public int Unread;         // messages, if the title says how many
+        [ScriptIgnore] public string News;        // what happened to a held window while it was out of sight
+        [ScriptIgnore] public bool Ended;         // closed while it was out of sight
+        [ScriptIgnore] public string Program = "";   // what a terminal is running
+        [ScriptIgnore] public bool? Busy;         // whether that is working or waiting for the user, if it says so
+        [ScriptIgnore] public uint[] Shells = new uint[0];   // one for each tab of a terminal
+        [ScriptIgnore] public int QuietLooks;     // how often in a row no program was found in a terminal
+        [ScriptIgnore] public bool Hung;
+        [ScriptIgnore] public bool TabGone;       // the dock took its button off Windows' taskbar
+        [ScriptIgnore] public int TabTries;       // how many more times to ask for that
 
         [ScriptIgnore] public bool Running { get { return Hwnd != IntPtr.Zero; } }
+        [ScriptIgnore] public bool IsHeldTerminal { get { return Slot == Slot.Hold && Matching.IsTerminal(Class); } }
+        [ScriptIgnore] public bool WantsYou { get { return Alert || News != null; } }
+
+        // Every terminal looks the same, so in Hold each goes by what is in it now.
+        [ScriptIgnore] public string Label { get { return IsHeldTerminal && !Named ? Matching.TerminalName(Title, Program) : Name; } }
     }
 
     public class Settings
@@ -61,8 +82,21 @@ namespace WindowDock
         public bool DockOnLeft { get; set; }   // which end the Side slot is at, and the bar unless it is on top
         public bool BarOnTop { get; set; }
         public string Monitor { get; set; }
+        public bool OffTaskbar { get; set; }      // for windows added from now on
+        public bool HoldTerminals { get; set; }   // a terminal goes to Hold when it is minimised
+        public bool ShowClosed { get; set; }      // buttons for apps that are not open
+        public bool Previews { get; set; }
 
-        public Settings() { Items = new List<Item>(); Past = new List<Item>(); SideFraction = 0.22; TopFraction = 0.3; Split = 0.5; BigShare = 0.65; }
+        public Settings()
+        {
+            Items = new List<Item>();
+            Past = new List<Item>();
+            SideFraction = 0.22;
+            TopFraction = 0.3;
+            Split = 0.5;
+            BigShare = 0.65;
+            HoldTerminals = Previews = true;
+        }
 
         public static Settings Load(string path)
         {
@@ -330,6 +364,7 @@ namespace WindowDock
         public static Slot Suggest(WindowInfo w, Item before, IEnumerable<Item> known, Rectangle at, Rectangle work)
         {
             if (before != null) return before.Slot;
+            if (IsTerminal(w.Class)) return Slot.Hold;
             Slot shape = at.IsEmpty ? Slot.Right
                 : at.Height < work.Height * 0.2 && at.Width > work.Width * 0.4 ? Slot.Top
                 : at.Width < work.Width * 0.2 ? Slot.Side
@@ -339,6 +374,56 @@ namespace WindowDock
             Item kin = known.FirstOrDefault(i => SameApp(i, w) && i.Class == StableClass(w.Class)
                 && (at.IsEmpty || Layout.IsPanel(i.Slot) == Layout.IsPanel(shape)));
             return kin != null ? kin.Slot : shape;
+        }
+
+        static readonly string[] TerminalClasses = { "CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "mintty", "VirtualConsoleClass" };
+
+        public static bool IsTerminal(string cls) { return TerminalClasses.Contains(cls); }
+
+        static readonly string[] Shells = { "cmd", "powershell", "pwsh", "bash", "sh", "zsh", "fish", "nu", "elvish", "xonsh" };
+        static readonly string[] Helpers = { "conhost", "openconsole" };
+
+        // The program running in a shell, or "" when there is none to be seen.
+        // younger tells whether a process started after the one it seems to belong to.
+        public static string ProgramIn(uint shell, IList<Native.ProcessData> all, Func<uint, uint, bool> younger, int depth = 0)
+        {
+            Native.ProcessData me = all.FirstOrDefault(p => p.Pid == shell);
+            if (me == null || depth > 6) return "";
+            string name = ExeName(me.Name);
+            if (!Shells.Contains(name.ToLowerInvariant())) return name;
+            return all.Where(p => p.Parent == shell && p.Pid != shell && !Helpers.Contains(ExeName(p.Name).ToLowerInvariant()) && younger(p.Pid, shell))
+                .Select(p => ProgramIn(p.Pid, all, younger, depth + 1)).FirstOrDefault(p => p != "") ?? "";
+        }
+
+        // What to call a terminal: its title without the marks some programs put in
+        // front, or what runs in it when the title says no more than which shell it is.
+        public static string TerminalName(string title, string program)
+        {
+            string t = Regex.Replace(title ?? "", @"^[\s\p{S}*\u2022\u00b7-[~]]+", "");
+            Match m = Regex.Match(t, @"^\S:\\.*\.exe\s+-\s+(.+)$", RegexOptions.IgnoreCase);
+            if (m.Success) t = m.Groups[1].Value;
+            t = t.Trim();
+            bool plain = Regex.IsMatch(t, @"^(Command Prompt|Windows PowerShell|PowerShell( \d+)?( \(x\d+\))?|(Windows )?Terminal|~|\S:\\?|\S:\\Users\\[^\\]+\\?)?$", RegexOptions.IgnoreCase);
+            if (Regex.IsMatch(t, @"^(\S:[\\/]|[\\/~])|\.exe$", RegexOptions.IgnoreCase)) t = ExeName(t.TrimEnd('\\', '/'));
+            if (!string.IsNullOrEmpty(program) && (plain || Shells.Contains(t.ToLowerInvariant()))) return program;
+            return t.Length > 0 ? t : "terminal";
+        }
+
+        // Some programs show in the title whether they are busy. Claude Code and Codex turn a
+        // spinner of braille dots in front while they work, and Claude Code puts a star there
+        // while it waits. Null when the title doesn't tell.
+        public static bool? Busy(string title)
+        {
+            string t = (title ?? "").TrimStart();
+            if (t.Length == 0) return null;
+            return t[0] > '\u2800' && t[0] <= '\u28ff' ? true : t[0] == '\u2733' ? false : (bool?)null;
+        }
+
+        // Mail and chat pages count what is unread in their title: "(3) Chat" or "Inbox (3) - Mail".
+        public static int Unread(string title)
+        {
+            Match m = Regex.Match(title ?? "", @"^(?:\w+ )?\((\d{1,6})\+?\)(?=\s|$)");
+            return m.Success ? int.Parse(m.Groups[1].Value) : 0;
         }
 
         static bool SameApp(Item i, WindowInfo w)

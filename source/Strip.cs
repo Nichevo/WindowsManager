@@ -33,6 +33,7 @@ namespace WindowDock
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length > 1 && args[0] == "--read") { Preview.PrintTerminals(args.Skip(1)); return; }
             bool first;
             using (var one = new Mutex(true, "WindowDock.SingleInstance", out first))
             {
@@ -50,12 +51,13 @@ namespace WindowDock
     // The slim bar at the edge of the screen: one button per docked window.
     class Strip : Form
     {
-        class Hit { public Rectangle Bounds; public Item Item; public bool IsTop; public Action Click; public string Tip; }
+        class Hit { public Rectangle Bounds; public Item Item; public Slot? Head; public Action Click; public string Tip, Key; }
 
         class Gap { public int At; public Slot Slot; public Item Before; }
 
         static readonly Color Back = Color.FromArgb(28, 30, 34), Text1 = Color.FromArgb(230, 232, 236),
-            Text2 = Color.FromArgb(150, 155, 164), Hover = Color.FromArgb(52, 56, 64), Accent = Color.FromArgb(86, 156, 255);
+            Text2 = Color.FromArgb(150, 155, 164), Hover = Color.FromArgb(52, 56, 64), Accent = Color.FromArgb(86, 156, 255),
+            Good = Color.FromArgb(84, 200, 120), Slow = Color.FromArgb(240, 180, 60), Alarm = Color.FromArgb(240, 82, 72);
 
         const int WM_HOTKEY = 0x312, WM_DISPLAYCHANGE = 0x7E, WM_MOUSEACTIVATE = 0x21, APPBAR = 0x401;
         const uint CTRL_ALT = 0x4003;   // plus no-repeat
@@ -69,8 +71,13 @@ namespace WindowDock
         readonly NotifyIcon tray = new NotifyIcon { Text = "Window Dock", Visible = true };
         readonly Native.WinEventProc moveHook, openHook;   // held here so they are not garbage collected
         IntPtr foreground, restored;
-        readonly uint taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
-        static readonly Slot[] Order = { Slot.Left, Slot.Right, Slot.Side, Slot.Top };
+        readonly uint taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated"), shellHook = Native.RegisterWindowMessage("SHELLHOOK");
+        static readonly Slot[] Order = { Slot.Left, Slot.Right, Slot.Side, Slot.Top, Slot.Hold };
+        readonly Preview preview = new Preview();
+        readonly System.Windows.Forms.Timer hover = new System.Windows.Forms.Timer();   // until a preview opens, then for its text
+        Item spent;        // just clicked: no preview of it until the mouse has been elsewhere
+        string[] words;    // in the terminal the mouse is on
+        Item reading;      // the terminal whose text is being fetched
         IntPtr hook;
         Hit hot;
         readonly List<Gap> gaps = new List<Gap>();
@@ -97,10 +104,11 @@ namespace WindowDock
             tray.MouseUp += delegate { ShowMenu(MainMenu(), Cursor.Position); };
             moveHook = OnMoveSize;
             openHook = OnOpened;
-            dock.Changed += Invalidate;
+            dock.Changed += delegate { Invalidate(); if (preview.Open) ShowPreview(); };
             dock.Arranged += delegate { if (!dock.BarBounds.IsEmpty) DropBar(); };
             dock.Notice += s => tray.ShowBalloonTip(4000, "Window Dock", s, ToolTipIcon.Info);
             timer.Tick += delegate { dock.Refresh(); };
+            hover.Tick += delegate { hover.Interval = 1000; ShowPreview(); ReadWords(); };
             follow.Tick += delegate
             {
                 Gap on = Bounds.Contains(Cursor.Position) ? GapAt(PointToClient(Cursor.Position)) : null;
@@ -125,6 +133,7 @@ namespace WindowDock
             hook = Native.SetWinEventHook(0x0A, 0x0B, IntPtr.Zero, moveHook, 0, 0, 2);
             foreground = Native.SetWinEventHook(0x03, 0x03, IntPtr.Zero, openHook, 0, 0, 2);
             restored = Native.SetWinEventHook(0x17, 0x17, IntPtr.Zero, openHook, 0, 0, 2);
+            Native.RegisterShellHookWindow(Handle);
             dock.Refresh();
             timer.Start();
             if (dock.Settings.Items.Count == 0) BeginInvoke(new Action(Choose));
@@ -136,7 +145,9 @@ namespace WindowDock
             Native.UnhookWinEvent(hook);
             Native.UnhookWinEvent(foreground);
             Native.UnhookWinEvent(restored);
-            for (int i = 1; i <= 18; i++) Native.UnregisterHotKey(Handle, i);
+            Native.DeregisterShellHookWindow(Handle);
+            EndPreview();
+            for (int i = 1; i <= 19; i++) Native.UnregisterHotKey(Handle, i);
             dock.Release();
             Unbar();
             tray.Visible = false;
@@ -210,9 +221,14 @@ namespace WindowDock
                 }
                 return;
             }
+            if (m.Msg == (int)shellHook && shellHook != 0)
+            {
+                if ((m.WParam.ToInt64() & 0xFFFF) == 0x8006) dock.Flashed(m.LParam);   // a window flashes
+                return;
+            }
             base.WndProc(ref m);
             if (m.Msg == WM_DISPLAYCHANGE) Later(delegate { PlaceBar(); dock.Arrange(); });
-            if (m.Msg == (int)taskbarCreated && taskbarCreated != 0) { barred = false; Later(PlaceBar); }
+            if (m.Msg == (int)taskbarCreated && taskbarCreated != 0) { barred = false; dock.TaskbarRestarted(); Later(PlaceBar); }
         }
 
         void Later(Action a) { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); }
@@ -232,6 +248,7 @@ namespace WindowDock
             if (!Native.RegisterHotKey(Handle, 16, CTRL_ALT, 'T')) failed.Add("T");
             if (!Native.RegisterHotKey(Handle, 17, CTRL_ALT, 0xC0)) failed.Add("`");
             if (!Native.RegisterHotKey(Handle, 18, CTRL_ALT, 'F')) failed.Add("F");
+            if (!Native.RegisterHotKey(Handle, 19, CTRL_ALT, 'H')) failed.Add("H");
             if (failed.Count > 0) tray.ShowBalloonTip(5000, "Window Dock", "Another program already uses Ctrl+Alt with: " + string.Join(", ", failed) + ". The dock's buttons still work.", ToolTipIcon.Warning);
         }
 
@@ -247,7 +264,7 @@ namespace WindowDock
             else if (id == 18) dock.FullActive();
             else if (id == 17) dock.Flick();
             else if (id == 14) dock.FavourActive();
-            else dock.SendActive(id == 11 ? Slot.Left : id == 12 ? Slot.Right : id == 15 ? Slot.Top : Slot.Side);
+            else dock.SendActive(id == 11 ? Slot.Left : id == 12 ? Slot.Right : id == 15 ? Slot.Top : id == 19 ? Slot.Hold : Slot.Side);
         }
 
         // Something came to the front, or back from being minimised.
@@ -280,6 +297,8 @@ namespace WindowDock
             Hit h = hits.FirstOrDefault(x => x.Bounds.Contains(e.Location));
             pressed = e.Button == MouseButtons.Left && h != null ? h.Item : null;
             pressedAt = e.Location;
+            spent = h == null ? null : h.Item;
+            EndPreview();
         }
 
         // Where a dragged button would land: the gap between buttons nearest the mouse.
@@ -302,13 +321,75 @@ namespace WindowDock
             Hit h = hits.FirstOrDefault(x => x.Bounds.Contains(e.Location));
             if ((h == null) != (hot == null) || h != null && h.Bounds != hot.Bounds)
             {
-                tip.SetToolTip(this, h == null ? "" : h.Tip);
+                bool open = preview.Open, picture = h != null && h.Item != null && dock.Settings.Previews;
+                tip.SetToolTip(this, h == null || picture ? "" : h.Tip);
                 hot = h;
+                words = null;
                 Invalidate();
+                if (h == null || h.Item != spent) spent = null;
+                hover.Stop();
+                if (!picture || spent != null) { EndPreview(); return; }
+                ReadWords();
+                if (open) ShowPreview();
+                hover.Interval = open ? 1000 : 350;
+                hover.Start();
             }
         }
 
-        protected override void OnMouseLeave(EventArgs e) { hot = null; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { hot = null; spent = null; EndPreview(); Invalidate(); }
+
+        // ---- previews ----
+
+        void ShowPreview()
+        {
+            Item i = hot == null ? null : hot.Item;
+            if (i == null) { EndPreview(); return; }
+            preview.Display(i.Label + (hot.Key == null ? "" : "   " + hot.Key), State(i), i.Hwnd, words, RectangleToScreen(hot.Bounds), Bounds, dock.Monitor.Bounds, scale);
+        }
+
+        void EndPreview()
+        {
+            hover.Stop();
+            words = null;
+            preview.Away();
+        }
+
+        // The picture of a terminal that is out of sight stands still, but its text can be read.
+        void ReadWords()
+        {
+            Item i = hot == null ? null : hot.Item;
+            if (i == null || !i.IsHeldTerminal || i.Visible || i.Shells.Length == 0) { words = null; return; }
+            if (reading == i) return;
+            reading = i;
+            uint[] shells = i.Shells;
+            string title = i.Title;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string[] got = null;
+                try { got = Preview.ReadTerminal(shells, title); }
+                catch (Exception) { }   // it has just closed, say; the picture will do
+                Later(delegate
+                {
+                    if (reading == i) reading = null;
+                    if (hot == null || hot.Item != i || i.Visible) return;
+                    words = got;
+                    if (preview.Open) ShowPreview();
+                });
+            });
+        }
+
+        // What a window is doing, and what a click on its button does.
+        static string State(Item i)
+        {
+            if (i.Ended) return i.News + (i.IsHeldTerminal ? ". Click to clear it." : ". Click to start it again.");
+            if (!i.Running) return "Not open. Click to start it.";
+            string doing = i.Hung ? "Not responding" : i.News != null ? i.News
+                : i.Program == "" ? (i.Slot == Slot.Hold ? "Open" : i.Visible ? "Showing" : "Hidden")
+                : i.Busy == null ? "Running " + i.Program : i.Program + (i.Busy == true ? " is working" : " is waiting");
+            return doing + (i.Alert ? ", wants your attention. Click to go to it."
+                : i.Slot == Slot.Hold ? (i.Visible ? ". Click to put it away." : ", out of sight. Click to open it.")
+                : i.Visible ? ". Click to hide it." : ". Click to show it.");
+        }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
@@ -325,7 +406,7 @@ namespace WindowDock
                 return;
             }
             Hit h = hits.FirstOrDefault(x => x.Bounds.Contains(e.Location));
-            if (e.Button == MouseButtons.Right) ShowMenu(h != null && h.Item != null ? ItemMenu(h.Item) : h != null && h.IsTop ? TopMenu() : MainMenu(), PointToScreen(e.Location));
+            if (e.Button == MouseButtons.Right) ShowMenu(h != null && h.Item != null ? ItemMenu(h.Item) : h != null && h.Head == Slot.Top ? TopMenu() : h != null && h.Head == Slot.Hold ? HoldMenu() : MainMenu(), PointToScreen(e.Location));
             else if (e.Button == MouseButtons.Left && h != null)
             {
                 tip.SetToolTip(this, "");   // it described the state before this click
@@ -354,7 +435,8 @@ namespace WindowDock
         ContextMenuStrip ItemMenu(Item i)
         {
             var m = new ContextMenuStrip();
-            m.Items.Add(Entry(!i.Running ? "Open" : i.Visible ? "Hide" : "Show", () => dock.Toggle(i, false), false));
+            if (i.Slot == Slot.Hold && i.Visible) m.Items.Add(Entry("Put away", delegate { dock.Hide(i); Invalidate(); }, false));
+            else m.Items.Add(Entry(i.Ended && i.IsHeldTerminal ? "Clear" : !i.Running || i.Slot == Slot.Hold ? "Open" : i.Visible ? "Hide" : "Show", () => dock.Toggle(i, false), false));
             if (WindowDock.Layout.IsPanel(i.Slot) && i.Running) m.Items.Add(Entry("Show only this one (Ctrl+click)", () => dock.Toggle(i, true), false));
             if (dock.HasCompany(i))
             {
@@ -365,13 +447,14 @@ namespace WindowDock
             foreach (Slot s in Order)
             {
                 Slot to = s;
-                m.Items.Add(Entry("Put in " + s + " slot", () => dock.MoveTo(i, to), i.Slot == s));
+                m.Items.Add(Entry(s == Slot.Hold ? "Put in Hold, out of sight" : "Put in " + s + " slot", () => dock.MoveTo(i, to), i.Slot == s));
             }
-            if (!WindowDock.Layout.IsPanel(i.Slot) && i.Visible) m.Items.Add(Entry("Fill the screen", () => dock.ToggleFull(i.Slot), dock.IsFull(i.Slot)));
+            if (i.Slot != Slot.Hold && !WindowDock.Layout.IsPanel(i.Slot) && i.Visible) m.Items.Add(Entry("Fill the screen", () => dock.ToggleFull(i.Slot), dock.IsFull(i.Slot)));
             m.Items.Add(Entry("Move up", () => dock.MoveUp(i), false));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Entry("Rename...", () => Rename(i), false));
-            m.Items.Add(Entry("Recognise by app only (title changes)", delegate { i.AnyTitle = !i.AnyTitle; dock.Save(); }, i.AnyTitle));
+            if (!i.IsHeldTerminal) m.Items.Add(Entry("Recognise by app only (title changes)", delegate { i.AnyTitle = !i.AnyTitle; dock.Save(); }, i.AnyTitle));
+            if (!i.Running || Native.HasTab(i.Hwnd)) m.Items.Add(Entry("Keep off Windows' taskbar", () => dock.SetOffTaskbar(i, !i.OffTaskbar), i.OffTaskbar));
             m.Items.Add(Entry("Remove from dock", () => dock.Remove(i), false));
             return m;
         }
@@ -409,6 +492,23 @@ namespace WindowDock
             return m;
         }
 
+        ToolStripItem HoldChoice(string text)
+        {
+            Settings s = dock.Settings;
+            return Entry(text, delegate { s.HoldTerminals = !s.HoldTerminals; dock.Save(); }, s.HoldTerminals);
+        }
+
+        ContextMenuStrip HoldMenu()
+        {
+            var m = new ContextMenuStrip();
+            int loose = dock.LooseTerminals().Count;
+            m.Items.Add(new ToolStripMenuItem("Windows here wait out of sight") { Enabled = false });
+            if (dock.IsOpen(Slot.Hold)) m.Items.Add(Entry("Put the open ones away", dock.PutAllAway, false));
+            if (loose > 0) m.Items.Add(Entry(loose == 1 ? "Put the open terminal here" : "Put all " + loose + " open terminals here", dock.HoldAllTerminals, false));
+            m.Items.Add(HoldChoice("Terminals come here when minimised"));
+            return m;
+        }
+
         // Open windows first, each with the slot a click would put it in, then the
         // apps that were in the dock before and are not open now.
         ContextMenuStrip AddMenu()
@@ -416,6 +516,8 @@ namespace WindowDock
             var m = new ContextMenuStrip();
             List<WindowInfo> open = dock.Undocked();
             m.Items.Add(new ToolStripMenuItem(open.Count > 0 ? "Click a window to dock it" : "Every open window is in the dock") { Enabled = false });
+            int terminals = open.Count(w => !w.Locked && Matching.IsTerminal(w.Class));
+            if (terminals > 1) m.Items.Add(Entry("Put all " + terminals + " terminals in Hold", dock.HoldAllTerminals, false));
             foreach (WindowInfo each in open)
             {
                 WindowInfo w = each;
@@ -463,6 +565,11 @@ namespace WindowDock
             var m = new ContextMenuStrip();
             m.Items.Add(Entry("Add several windows...", Choose, false));
             m.Items.Add(Entry("Tidy up now", delegate { dock.Refresh(); dock.Arrange(); }, false));
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(Entry("Keep docked windows off Windows' taskbar", () => dock.SetAllOffTaskbar(!s.OffTaskbar), s.OffTaskbar));
+            m.Items.Add(HoldChoice("Terminals go to Hold when minimised"));
+            m.Items.Add(Entry("Show apps that aren't open", ToggleClosed, s.ShowClosed));
+            m.Items.Add(Entry("Show a preview when you point at a button", delegate { s.Previews = !s.Previews; dock.Save(); }, s.Previews));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Entry("Side panel pushes the browsers over", () => Change(() => s.SideFloats = false), !s.SideFloats));
             m.Items.Add(Entry("Side panel floats on top", () => Change(() => s.SideFloats = true), s.SideFloats));
@@ -518,6 +625,13 @@ namespace WindowDock
             return m;
         }
 
+        void ToggleClosed()
+        {
+            dock.Settings.ShowClosed = !dock.Settings.ShowClosed;
+            dock.Save();
+            Invalidate();
+        }
+
         void SetBigShare(double share)
         {
             dock.Settings.BigShare = share;
@@ -569,7 +683,8 @@ namespace WindowDock
                 "Ctrl+Alt+Left\tput the active window in the Left slot\n" +
                 "Ctrl+Alt+Right\tput the active window in the Right slot\n" +
                 "Ctrl+Alt+Up\tput the active window in the Top slot\n" +
-                "Ctrl+Alt+Down\tput the active window in the Side slot\n\n" +
+                "Ctrl+Alt+Down\tput the active window in the Side slot\n" +
+                "Ctrl+Alt+H\tput the active window in Hold, out of sight\n\n" +
                 "Click a button to show or hide it. Side and Top can show several at\nonce; Ctrl+click shows only that one. Right-click for more.\nDrag a button to change the order or move it to another slot.\n\n" +
                 "Hold Shift while you drop a window to dock it where you drop it.\nDrag the edge of a docked window to change the sizes.", "Window Dock");
         }
@@ -578,13 +693,14 @@ namespace WindowDock
         {
             using (Form f = Dialog("Rename", 320, 110))
             {
-                var box = new TextBox { Text = i.Name, Left = S(12), Top = S(14), Width = S(296) };
+                var box = new TextBox { Text = i.Label, Left = S(12), Top = S(14), Width = S(296) };
                 var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Left = S(228), Top = S(56), Width = S(80), Height = S(30) };
                 f.Controls.Add(box);
                 f.Controls.Add(ok);
                 f.AcceptButton = ok;
                 if (f.ShowDialog() != DialogResult.OK || box.Text.Trim().Length == 0) return;
                 i.Name = box.Text.Trim();
+                i.Named = true;
                 dock.Save();
                 Invalidate();
             }
@@ -618,7 +734,8 @@ namespace WindowDock
                 grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Window", Width = S(390), ReadOnly = true });
                 grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "App", Width = S(110), ReadOnly = true });
                 var pick = new DataGridViewComboBoxColumn { HeaderText = "Slot", Width = S(110), FlatStyle = FlatStyle.Flat };
-                pick.Items.AddRange("-", "Left", "Right", "Side", "Top");
+                pick.Items.Add("-");
+                foreach (Slot s in Order) pick.Items.Add(s.ToString());
                 grid.Columns.Add(pick);
                 bool left = dock.In(Slot.Left).Any(), right = dock.In(Slot.Right).Any();
                 foreach (WindowInfo w in open)
@@ -649,6 +766,18 @@ namespace WindowDock
 
         // ---- drawing ----
 
+        // Apps that are not open are left out unless the user wants to see them.
+        bool Listed(Item i) { return i.Running || i.Ended || dock.Settings.ShowClosed; }
+
+        // Whether the buttons would run off the bar with their names under them.
+        bool Crowded(bool top)
+        {
+            int held = dock.In(Slot.Hold).Count(Listed), others = dock.Settings.Items.Count(Listed) - held;
+            int need = top ? 78 + Order.Length * 75 + others * 62 + (held + 2) / 3 * 92 + 150
+                : 42 + Order.Length * 31 + others * 56 + held * 18 + 98;
+            return S(need) > (top ? Width : Height);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -656,7 +785,7 @@ namespace WindowDock
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             hits.Clear();
             gaps.Clear();
-            bool top = dock.Settings.BarOnTop;
+            bool top = dock.Settings.BarOnTop, named = !Crowded(top);
             int p = S(8);   // how far along the bar we are
             // A box on the bar: its length along the bar and its size across it.
             Func<int, int, Rectangle> box = (len, across) => top
@@ -671,47 +800,86 @@ namespace WindowDock
                 DrawSwitch(g, new Rectangle(sw.Left + S(40), sw.Top, S(20), S(26)), Slot.Right, "Right panel bigger");
                 p += S(top ? 70 : 34);
 
-                int n = 0;
+                int n = 0, held = 0;
                 foreach (Slot s in Order)
                 {
-                    Slot slot = s;
-                    bool panel = WindowDock.Layout.IsPanel(s);
-                    Rectangle head = top ? box(62, 26) : box(18, 62);
-                    Glow(g, head);
-                    if (!panel) hits.Add(new Hit { Bounds = head, Click = () => dock.ToggleFull(slot), Tip = dock.IsFull(s) ? "Put everything back (Ctrl+Alt+F)" : "Fill the screen with the " + s.ToString().ToLower() + " app (Ctrl+Alt+F)" });
-                    else
-                    {
-                        hits.Add(new Hit { Bounds = head, IsTop = s == Slot.Top, Click = () => dock.TogglePanel(slot), Tip = "Turn " + (dock.IsOpen(s) ? "off" : "on") + " the " + s.ToString().ToLower() + " panel (Ctrl+Alt+" + (s == Slot.Side ? "D)" : "T). Right-click to put it above Left or Right only.") });
-                    }
-                    var mark = new Rectangle(head.Right - S(25), head.Top + (head.Height - S(12)) / 2, S(22), S(12));
-                    if (panel) DrawOnOff(g, mark, dock.IsOpen(s)); else DrawFull(g, mark, dock.IsFull(s));
-                    Write(g, s.ToString().ToUpper(), small, panel && dock.IsOpen(s) ? Text1 : Text2, new Rectangle(head.Left, head.Top, head.Width - S(25), head.Height));
+                    DrawHead(g, top ? box(62, 26) : box(18, 62), s, small);
                     p += S(top ? 64 : 20);
                     foreach (Item i in dock.In(s))
                     {
-                        if (panel) n++;
+                        if (WindowDock.Layout.IsPanel(s)) n++;   // counts the ones left out too, so the shortcuts don't shift
+                        if (!Listed(i)) continue;
+                        if (s == Slot.Hold)
+                        {
+                            // Short rows, three to a column when the bar is on top.
+                            Rectangle row = top ? new Rectangle(p, S(3) + held % 3 * S(18), S(90), S(18)) : box(18, 62);
+                            gaps.Add(new Gap { At = p, Slot = s, Before = i });
+                            DrawHeld(g, i, small, row);
+                            held++;
+                            if (!top) p += S(18); else if (held % 3 == 0) p += S(92);
+                            continue;
+                        }
                         gaps.Add(new Gap { At = p, Slot = s, Before = i });
-                        DrawItem(g, i, small, top ? box(60, 54) : box(54, 60), panel ? n : 0);
-                        p += S(top ? 62 : 56);
+                        int length = top ? (named ? 60 : 44) : (named ? 54 : 36);
+                        DrawItem(g, i, small, top ? box(length, 54) : box(length, 60), WindowDock.Layout.IsPanel(s) ? n : 0, named);
+                        p += S(length + 2);
                     }
+                    if (s == Slot.Hold && top && held % 3 != 0) p += S(92);
                     gaps.Add(new Gap { At = p, Slot = s });
                     p += S(5);
                     using (var pen = new Pen(Hover))
                         if (top) g.DrawLine(pen, p, S(10), p, Height - S(10)); else g.DrawLine(pen, S(10), p, Width - S(10), p);
                     p += S(6);
                 }
-                DrawButton(g, box(36, 48), "+", sign, "Add a window. You can also drag a window onto the bar.", () => ShowMenu(AddMenu(), Cursor.Position));
+                int closed = dock.Settings.Items.Count(i => !i.Running && !i.Ended);
+                if (closed > 0)
+                {
+                    bool all = dock.Settings.ShowClosed;
+                    DrawButton(g, top ? box(66, 26) : box(20, 62), all ? "tuck away" : closed + " not open", small, Text2, all ? "Tuck away the apps that aren't open" : "Show the apps that aren't open", ToggleClosed);
+                    p += S(top ? 70 : 22);
+                }
+                DrawButton(g, box(36, 48), "+", sign, Text1, "Add a window. You can also drag a window onto the bar.", () => ShowMenu(AddMenu(), Cursor.Position));
                 p += S(38);
-                DrawButton(g, box(36, 48), "\u2261", sign, "Settings", () => ShowMenu(MainMenu(), Cursor.Position));
+                DrawButton(g, box(36, 48), "\u2261", sign, Text1, "Settings", () => ShowMenu(MainMenu(), Cursor.Position));
                 if (landing != null)
                     using (var pen = new Pen(Accent, S(3)))
                         if (top) g.DrawLine(pen, landing.At, S(4), landing.At, Height - S(4)); else g.DrawLine(pen, S(4), landing.At, Width - S(4), landing.At);
             }
         }
 
-        static void Write(Graphics g, string s, Font f, Color c, Rectangle r)
+        // The name of a slot, with a switch for the whole of it.
+        void DrawHead(Graphics g, Rectangle r, Slot s, Font f)
         {
-            TextRenderer.DrawText(g, s, f, r, c, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            Glow(g, r);
+            bool open = dock.IsOpen(s), panel = WindowDock.Layout.IsPanel(s);
+            var hit = new Hit { Bounds = r, Head = s };
+            var mark = new Rectangle(r.Right - S(25), r.Top + (r.Height - S(12)) / 2, S(22), S(12));
+            if (s == Slot.Hold)
+            {
+                int count = dock.In(s).Count(i => i.Running);
+                hit.Click = () => { if (dock.IsOpen(s)) dock.PutAllAway(); else ShowMenu(HoldMenu(), Cursor.Position); };
+                hit.Tip = open ? "Put the open ones away" : "Windows that wait out of sight. Ctrl+Alt+H puts the one you are using here.";
+                if (count > 0) Write(g, count.ToString(), f, Text2, mark);
+            }
+            else if (panel)
+            {
+                hit.Click = () => dock.TogglePanel(s);
+                hit.Tip = "Turn " + (open ? "off" : "on") + " the " + s.ToString().ToLower() + " panel (Ctrl+Alt+" + (s == Slot.Side ? "D)" : "T). Right-click to put it above Left or Right only.");
+                DrawOnOff(g, mark, open);
+            }
+            else
+            {
+                hit.Click = () => dock.ToggleFull(s);
+                hit.Tip = dock.IsFull(s) ? "Put everything back (Ctrl+Alt+F)" : "Fill the screen with the " + s.ToString().ToLower() + " app (Ctrl+Alt+F)";
+                DrawFull(g, mark, dock.IsFull(s));
+            }
+            hits.Add(hit);
+            Write(g, s.ToString().ToUpper(), f, panel && open ? Text1 : Text2, new Rectangle(r.Left, r.Top, r.Width - S(25), r.Height));
+        }
+
+        static void Write(Graphics g, string s, Font f, Color c, Rectangle r, TextFormatFlags side = TextFormatFlags.HorizontalCenter)
+        {
+            TextRenderer.DrawText(g, s, f, r, c, side | TextFormatFlags.VerticalCenter | (side == TextFormatFlags.Left ? 0 : TextFormatFlags.EndEllipsis) | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         }
 
         bool Glow(Graphics g, Rectangle r)
@@ -721,10 +889,10 @@ namespace WindowDock
             return true;
         }
 
-        void DrawButton(Graphics g, Rectangle r, string text, Font f, string tipText, Action click)
+        void DrawButton(Graphics g, Rectangle r, string text, Font f, Color c, string tipText, Action click)
         {
             Glow(g, r);
-            Write(g, text, f, Text1, r);
+            Write(g, text, f, c, r);
             hits.Add(new Hit { Bounds = r, Click = click, Tip = tipText });
         }
 
@@ -772,11 +940,11 @@ namespace WindowDock
             hits.Add(new Hit { Bounds = r, Click = () => dock.Favour(slot), Tip = tipText + " (Ctrl+Alt+B for the one in use)" });
         }
 
-        void DrawItem(Graphics g, Item i, Font f, Rectangle r, int number)
+        void DrawItem(Graphics g, Item i, Font f, Rectangle r, int number, bool named)
         {
             Glow(g, r);
             if (i.Visible) using (var b = new SolidBrush(Accent)) g.FillRectangle(b, r.Left, r.Top + S(8), S(3), r.Height - S(16));
-            var at = new Rectangle(r.Left + (r.Width - S(28)) / 2, r.Top + S(5), S(28), S(28));
+            var at = new Rectangle(r.Left + (r.Width - S(28)) / 2, named ? r.Top + S(5) : r.Top + (r.Height - S(28)) / 2, S(28), S(28));
             float opacity = !i.Running ? 0.25f : i.Visible ? 1f : 0.6f;
             if (i.Icon != null)
                 using (var a = new System.Drawing.Imaging.ImageAttributes())
@@ -785,9 +953,41 @@ namespace WindowDock
                     g.DrawImage(i.Icon, at, 0, 0, i.Icon.Width, i.Icon.Height, GraphicsUnit.Pixel, a);
                 }
             else using (var b = new SolidBrush(Color.FromArgb((int)(255 * opacity), Accent))) g.FillEllipse(b, at);
-            Write(g, i.Name, f, i.Visible ? Text1 : Text2, new Rectangle(r.Left + S(3), r.Top + S(35), r.Width - S(4), S(16)));
-            string state = !i.Running ? "not open" : i.Visible ? "showing, click to hide" : "hidden, click to show";
-            hits.Add(new Hit { Bounds = r, Item = i, Tip = i.Name + ": " + state + (number > 0 && number < 10 ? " (Ctrl+Alt+" + number + ")" : "") });
+            if (named) Write(g, i.Name, f, i.Visible ? Text1 : Text2, new Rectangle(r.Left + S(3), r.Top + S(35), r.Width - S(4), S(16)));
+            if (i.WantsYou) DrawAlert(g, new Rectangle(at.Right - S(6), at.Top - S(3), S(11), S(11)));
+            AddItem(i, r, number);
+        }
+
+        void AddItem(Item i, Rectangle r, int number)
+        {
+            string key = number > 0 && number < 10 ? "Ctrl+Alt+" + number : null;
+            hits.Add(new Hit { Bounds = r, Item = i, Tip = i.Label + "\n" + State(i) + (key == null ? "" : "\n" + key), Key = key });
+        }
+
+        static void DrawAlert(Graphics g, Rectangle r)
+        {
+            using (var edge = new SolidBrush(Back)) g.FillEllipse(edge, r);
+            r.Inflate(-r.Width / 6, -r.Width / 6);
+            using (var b = new SolidBrush(Alarm)) g.FillEllipse(b, r);
+        }
+
+        // A window in Hold: its name, after a mark that is filled while something runs in
+        // it, a ring for a terminal where nothing does or that waits, and a cross once it has closed.
+        void DrawHeld(Graphics g, Item i, Font f, Rectangle r)
+        {
+            Glow(g, r);
+            if (i.Visible) using (var b = new SolidBrush(Accent)) g.FillRectangle(b, r.Left, r.Top + S(3), S(2), r.Height - S(6));
+            var dot = new Rectangle(r.Left + S(5), r.Top + (r.Height - S(7)) / 2, S(7), S(7));
+            Color c = i.Ended ? Alarm : !i.Running ? Text2 : i.Hung ? Slow : Good;
+            using (var pen = new Pen(c, 1.5f * scale))
+            using (var b = new SolidBrush(c))
+                if (i.Ended) { g.DrawLine(pen, dot.Left, dot.Top, dot.Right, dot.Bottom); g.DrawLine(pen, dot.Left, dot.Bottom, dot.Right, dot.Top); }
+                else if (i.Running && (i.Hung || i.Program != "" && i.Busy != false || !i.IsHeldTerminal)) g.FillEllipse(b, dot);
+                else g.DrawEllipse(pen, dot);
+            bool alert = i.WantsYou && !i.Ended;
+            Write(g, i.Label, f, i.Visible || alert ? Text1 : Text2, Rectangle.FromLTRB(dot.Right + S(2), r.Top, r.Right - (alert ? S(11) : 0), r.Bottom), TextFormatFlags.Left);
+            if (alert) DrawAlert(g, new Rectangle(r.Right - S(10), r.Top + (r.Height - S(10)) / 2, S(10), S(10)));
+            AddItem(i, r, 0);
         }
 
         static Icon MakeIcon()

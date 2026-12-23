@@ -41,6 +41,44 @@ namespace WindowDock
             public IntPtr lParam;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct THUMBNAIL
+        {
+            public int dwFlags;
+            public RECT rcDestination, rcSource;
+            public byte opacity;
+            [MarshalAs(UnmanagedType.Bool)] public bool fVisible;
+            [MarshalAs(UnmanagedType.Bool)] public bool fSourceClientAreaOnly;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct PROCESSENTRY32
+        {
+            public int dwSize;
+            public uint cntUsage, th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID, cntThreads, th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct CONSOLE_INFO
+        {
+            public short Width, Height, CursorX, CursorY;
+            public ushort Attributes;
+            public short Left, Top, Right, Bottom, MaxWidth, MaxHeight;
+        }
+
+        [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface ITaskbarList
+        {
+            void HrInit();
+            void AddTab(IntPtr h);
+            void DeleteTab(IntPtr h);
+        }
+
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
         [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc p, IntPtr l);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFOEX mi);
@@ -55,6 +93,7 @@ namespace WindowDock
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flag);
+        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
@@ -66,6 +105,8 @@ namespace WindowDock
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
         [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc p, uint pid, uint tid, uint flags);
         [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool RegisterShellHookWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool DeregisterShellHookWindow(IntPtr h);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessage(string s);
         [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr c);
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -73,17 +114,31 @@ namespace WindowDock
         [DllImport("shell32.dll")] public static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA d);
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int n);
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+        [DllImport("dwmapi.dll")] static extern int DwmRegisterThumbnail(IntPtr on, IntPtr of, out IntPtr thumb);
+        [DllImport("dwmapi.dll")] static extern int DwmUnregisterThumbnail(IntPtr thumb);
+        [DllImport("dwmapi.dll")] static extern int DwmQueryThumbnailSourceSize(IntPtr thumb, out Size size);
+        [DllImport("dwmapi.dll")] static extern int DwmUpdateThumbnailProperties(IntPtr thumb, ref THUMBNAIL p);
         [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder s, ref int n);
+        [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long created, out long exited, out long kernel, out long user);
+        [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32FirstW")] static extern bool Process32First(IntPtr snap, ref PROCESSENTRY32 e);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")] static extern bool Process32Next(IntPtr snap, ref PROCESSENTRY32 e);
+        [DllImport("kernel32.dll")] static extern bool FreeConsole();
+        [DllImport("kernel32.dll")] static extern bool AttachConsole(uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "CreateFileW")] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint how, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetConsoleTitleW")] static extern uint GetConsoleTitle(StringBuilder s, uint n);
+        [DllImport("kernel32.dll")] static extern bool GetConsoleScreenBufferInfo(IntPtr h, out CONSOLE_INFO info);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "ReadConsoleOutputCharacterW")] static extern bool ReadConsoleOutputCharacter(IntPtr h, [Out] char[] to, uint n, uint at, out uint read);
 
-        public const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4, SW_MINIMIZE = 6, SW_SHOWMINNOACTIVE = 7, SW_SHOWNA = 8, SW_RESTORE = 9;
-        public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10;
+        public const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4, SW_SHOW = 5, SW_MINIMIZE = 6, SW_SHOWMINNOACTIVE = 7, SW_SHOWNA = 8, SW_RESTORE = 9;
+        public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
         public static readonly IntPtr TOPMOST = new IntPtr(-1), NOTOPMOST = new IntPtr(-2);
 
         const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
         const int WS_MINIMIZEBOX = 0x20000, WS_THICKFRAME = 0x40000, WS_CAPTION = 0xC00000;
-        const int WS_EX_TOPMOST = 8, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
+        const int WS_EX_TOPMOST = 8, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x08000000;
 
         public static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowText(h, s, s.Capacity); return s.ToString(); }
         public static string Class(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, s.Capacity); return s.ToString(); }
@@ -112,6 +167,32 @@ namespace WindowDock
         }
 
         public static bool IsToolWindow(IntPtr h) { return (Ex(h) & WS_EX_TOOLWINDOW) != 0; }
+
+        // Whether Windows gives this window a button on its taskbar.
+        public static bool HasTab(IntPtr h)
+        {
+            int e = Ex(h);
+            return (e & WS_EX_APPWINDOW) != 0 || (e & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0 && GetWindow(h, 4) == IntPtr.Zero;
+        }
+
+        static ITaskbarList taskbar;
+
+        // Adds or removes that button. The window itself, and Alt+Tab, stay as they are.
+        public static void SetTab(IntPtr h, bool on)
+        {
+            try
+            {
+                if (taskbar == null)
+                {
+                    taskbar = (ITaskbarList)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090")));
+                    taskbar.HrInit();
+                }
+                if (on) taskbar.AddTab(h); else taskbar.DeleteTab(h);
+            }
+            catch (Exception) { taskbar = null; }   // no taskbar just now, as when Explorer restarts
+        }
+
+        public static void ForgetTaskbar() { taskbar = null; }
 
         static bool IsNoActivateTool(IntPtr h)
         {
@@ -162,6 +243,104 @@ namespace WindowDock
             }
             finally { CloseHandle(p); }
         }
+
+        // When a process started, to tell a child from a stranger whose dead parent had the same number.
+        public static long Started(uint pid)
+        {
+            IntPtr p = OpenProcess(0x1000, false, pid);
+            if (p == IntPtr.Zero) return 0;
+            long created, other;
+            try { return GetProcessTimes(p, out created, out other, out other, out other) ? created : 0; }
+            finally { CloseHandle(p); }
+        }
+
+        public class ProcessData { public uint Pid, Parent; public string Name; }
+
+        public static List<ProcessData> Processes()
+        {
+            var list = new List<ProcessData>();
+            IntPtr snap = CreateToolhelp32Snapshot(2, 0);
+            if (snap == new IntPtr(-1)) return list;
+            try
+            {
+                var e = new PROCESSENTRY32();
+                e.dwSize = Marshal.SizeOf(typeof(PROCESSENTRY32));
+                for (bool more = Process32First(snap, ref e); more; more = Process32Next(snap, ref e))
+                    list.Add(new ProcessData { Pid = e.th32ProcessID, Parent = e.th32ParentProcessID, Name = e.szExeFile });
+            }
+            finally { CloseHandle(snap); }
+            return list;
+        }
+
+        // The shells in each open terminal window. Every tab has an invisible window
+        // that belongs to its shell and is owned by the window the tab is in.
+        public static Dictionary<IntPtr, List<uint>> TerminalTabs()
+        {
+            var tabs = new Dictionary<IntPtr, List<uint>>();
+            EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                IntPtr owner = Class(h) == "PseudoConsoleWindow" ? GetWindow(h, 4) : IntPtr.Zero;
+                if (owner == IntPtr.Zero) return true;
+                if (!tabs.ContainsKey(owner)) tabs[owner] = new List<uint>();
+                tabs[owner].Add(Pid(h));
+                return true;
+            }, IntPtr.Zero);
+            return tabs;
+        }
+
+        // The title of a console and the lines now in its window. It joins that
+        // console for a moment, so only the short-lived reader process may call this.
+        public static List<string> ReadConsole(uint pid)
+        {
+            FreeConsole();
+            if (!AttachConsole(pid)) return null;
+            IntPtr h = CreateFile("CONOUT$", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            try
+            {
+                CONSOLE_INFO c;
+                if (h == new IntPtr(-1) || !GetConsoleScreenBufferInfo(h, out c)) return null;
+                var title = new StringBuilder(1024);
+                GetConsoleTitle(title, (uint)title.Capacity);
+                var lines = new List<string> { title.ToString() };
+                for (int y = c.Top; y <= c.Bottom; y++)
+                {
+                    var row = new char[c.Width];
+                    uint n;
+                    ReadConsoleOutputCharacter(h, row, (uint)row.Length, (uint)y << 16, out n);
+                    lines.Add(new string(row, 0, (int)n).Replace('\0', ' ').TrimEnd());
+                }
+                return lines;
+            }
+            finally
+            {
+                if (h != new IntPtr(-1)) CloseHandle(h);
+                FreeConsole();
+            }
+        }
+
+        // A live picture of one window, drawn by Windows on another. For a window
+        // that is minimised or hidden it shows what was last in it.
+        public static IntPtr StartPicture(IntPtr on, IntPtr of)
+        {
+            IntPtr t;
+            try { return DwmRegisterThumbnail(on, of, out t) == 0 ? t : IntPtr.Zero; }
+            catch (Exception) { return IntPtr.Zero; }
+        }
+
+        public static Size PictureSize(IntPtr t)
+        {
+            Size size;
+            return t != IntPtr.Zero && DwmQueryThumbnailSourceSize(t, out size) == 0 ? size : Size.Empty;
+        }
+
+        public static void PlacePicture(IntPtr t, Rectangle r)
+        {
+            var p = new THUMBNAIL { dwFlags = 1 | 4 | 8, opacity = 255, fVisible = true };
+            p.rcDestination = new RECT { Left = r.Left, Top = r.Top, Right = r.Right, Bottom = r.Bottom };
+            DwmUpdateThumbnailProperties(t, ref p);
+        }
+
+        public static void StopPicture(IntPtr t) { if (t != IntPtr.Zero) DwmUnregisterThumbnail(t); }
 
         public static Bitmap WindowIcon(IntPtr h, string exe)
         {
