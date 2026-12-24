@@ -356,7 +356,8 @@ namespace WindowDock
             string title, doing;
             var notes = new List<Note>();
             if (hot == null || !Describe(hot, out title, out doing, notes)) { EndPreview(); return; }
-            preview.Display(title, doing, notes, hot.Item == null ? IntPtr.Zero : hot.Item.Hwnd, words, RectangleToScreen(hot.Bounds), Bounds, dock.Monitor.Bounds, scale);
+            Graph past = hot.Number == null ? null : dock.Feeds.GraphOf(hot.Feed, hot.Number, DateTime.UtcNow);
+            preview.Display(title, doing, notes, hot.Item == null ? IntPtr.Zero : hot.Item.Hwnd, words, RectangleToScreen(hot.Bounds), Bounds, dock.Monitor.Bounds, scale, past);
         }
 
         // What to say about the button or number under the mouse. False when it has just gone.
@@ -990,8 +991,8 @@ namespace WindowDock
             if (n == null)
             {
                 bool alert = f.Unseen.Count > 0 && f.Button == null;
-                Write(g, f.App.ToUpper(), small, alert ? Text1 : Text2, Rectangle.FromLTRB(r.Left, r.Top, r.Right - (alert ? S(11) : 0), r.Bottom));
-                if (alert) DrawAlert(g, new Rectangle(r.Right - S(10), r.Top + (r.Height - S(10)) / 2, S(10), S(10)));
+                TextRenderer.DrawText(g, f.App.ToUpper(), small, Rectangle.FromLTRB(r.Left - S(1), r.Top, r.Right - (alert ? S(9) : -S(1)), r.Bottom), alert ? Text1 : Text2, flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+                if (alert) DrawAlert(g, new Rectangle(r.Right - S(9), r.Top + (r.Height - S(10)) / 2, S(10), S(10)));
                 return;
             }
             r.Inflate(-S(2), 0);

@@ -46,7 +46,7 @@ A red dot appears beside the name when the program stops or starts waiting for y
 
 ## Numbers and alerts from other apps
 
-Other programs can show numbers at the end of the bar, such as how busy the PC is, and raise the red dot. Point at a number for details, click it to go to its app, and right-click it to choose which numbers show.
+Other programs can show numbers at the end of the bar, such as how busy the PC is, and raise the red dot. Point at a number for details and a graph of its last hour, click it to go to its app, and right-click it to choose which numbers show.
 
 The dock measures nothing itself. It shows what each program keeps in a small file of its own, `%LOCALAPPDATA%\WindowDock\feeds\<name>.json`:
 
