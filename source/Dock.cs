@@ -13,6 +13,7 @@ namespace WindowDock
     public class Dock
     {
         public readonly Settings Settings;
+        public readonly Feeds Feeds;
         readonly string settingsPath, hiddenPath;
         readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
         readonly Dictionary<uint, string> exes = new Dictionary<uint, string>();
@@ -27,9 +28,11 @@ namespace WindowDock
         public event Action Arranged = delegate { };
         public event Action<string> Notice = delegate { };
 
-        public Dock(string dir)
+        // One folder for what the dock remembers, and one where other apps leave their numbers and alerts.
+        public Dock(string dir, string feeds)
         {
             Directory.CreateDirectory(dir);
+            Feeds = new Feeds(feeds);
             settingsPath = Path.Combine(dir, "settings.json");
             hiddenPath = Path.Combine(dir, "hidden.txt");
             Settings = Settings.Load(settingsPath);
@@ -198,6 +201,7 @@ namespace WindowDock
             Item seen = Whose(front);
             if (seen != null && seen.Alert) { seen.Alert = false; changed = true; }
             changed |= Look();
+            changed |= ReadFeeds();
             EndEmptyFull();
             if (relayout) Arrange();
             if (changed) Changed();
@@ -430,6 +434,7 @@ namespace WindowDock
         {
             if (i.Ended) { Clear(i); return; }
             if (!i.Running) { Launch(i); return; }
+            if (i.Teller != null) { GoTo(i.Teller); return; }
             bool look = i.WantsYou;   // then a click goes to the window, even if it is already showing
             i.Alert = false;
             if (i.Slot == Slot.Hold ? i.Visible && !look && Native.GetForegroundWindow() == i.Hwnd
@@ -474,11 +479,14 @@ namespace WindowDock
         public void Opened(IntPtr h)
         {
             if (dragging != IntPtr.Zero) return;
-            Item seen = Native.GetForegroundWindow() == h ? Whose(h) : null;
+            bool front = Native.GetForegroundWindow() == h;
+            Item seen = front ? Whose(h) : null;
             if (seen != null && seen.Alert) { seen.Alert = false; Changed(); }
+            Feed told = !front ? null : Feeds.All.FirstOrDefault(f => f.Unseen.Count > 0 && (f.Button != null ? f.Button == seen : f.Pid != 0 && f.Pid == Native.Pid(h)));
+            if (told != null) { See(told); Changed(); }
             Item i = Settings.Items.FirstOrDefault(x => x.Running && x.Hwnd == h);
             if (i == null || i.Visible || !OnScreen(h)) return;
-            if (i.HiddenByUs && Native.GetForegroundWindow() != h) return;   // it only showed itself
+            if (i.HiddenByUs && !front) return;   // it only showed itself
             Show(i, true);
             Changed();
         }
@@ -695,6 +703,67 @@ namespace WindowDock
             return same.Count == 1 && !Matching.IsBrowser(same[0].Exe) && !Matching.IsTerminal(same[0].Class) ? same[0] : null;
         }
 
+        // ---- numbers and alerts that other apps send ----
+
+        bool ReadFeeds()
+        {
+            bool changed = Feeds.Read(DateTime.UtcNow);
+            foreach (Item i in Settings.Items) i.Teller = null;
+            foreach (Feed f in Feeds.All)
+            {
+                f.Unseen = f.Alerts.Where(a => !Settings.SeenAlerts.Contains(f.Key + "/" + a.Id)).ToList();
+                // An app with several windows in the dock seldom has its main one in the strip at the top.
+                Item button = Settings.Items.Where(i => i.Running && f.IsFrom(i)).OrderBy(i => i.Slot == Slot.Top).FirstOrDefault();
+                changed |= button != f.Button;
+                f.Button = button;
+                if (button != null && f.Unseen.Count > 0) button.Teller = f;
+            }
+            return changed;
+        }
+
+        // The user knows about its alerts now, so they are no longer new.
+        void See(Feed f)
+        {
+            if (f.Unseen.Count == 0) return;
+            Settings.SeenAlerts.InsertRange(0, f.Unseen.Select(a => f.Key + "/" + a.Id));
+            var going = new HashSet<string>(Feeds.All.SelectMany(x => x.Alerts.Select(a => x.Key + "/" + a.Id)));
+            Settings.SeenAlerts = Settings.SeenAlerts.Where((id, n) => n < 200 || going.Contains(id)).ToList();
+            f.Unseen.Clear();
+            if (f.Button != null) f.Button.Teller = null;
+            Save();
+        }
+
+        // Goes to the app that sent a number or an alert.
+        public void GoTo(Feed f)
+        {
+            See(f);
+            Item i = f.Button;
+            bool docked = i != null && i.Running;
+            if (File.Exists(f.Open) && (f.OpensItself || !docked))
+            {
+                Native.AllowSetForegroundWindow(-1);   // the copy that is running may come to the front
+                Start(f.App, f.Open);
+            }
+            else if (docked)
+            {
+                i.Alert = false;
+                Show(i, true);
+                Native.SetForegroundWindow(i.Hwnd);
+            }
+            else Notice(f.App + " has no window in the dock. Open it as usual.");
+            Changed();
+        }
+
+        public bool Shows(Feed f, Figure n) { return !Settings.HiddenNumbers.Contains(f.Key + "/" + n.Label); }
+
+        public void SetShown(Feed f, Figure n, bool on)
+        {
+            Settings.HiddenNumbers.Remove(f.Key + "/" + n.Label);
+            if (!on) Settings.HiddenNumbers.Add(f.Key + "/" + n.Label);
+            Save();
+            Changed();
+        }
+
         // ---- buttons on Windows' own taskbar ----
 
         // Takes the button away, or gives it back once the user wants it again. A request
@@ -789,13 +858,18 @@ namespace WindowDock
             bool standalone = File.Exists(i.Exe) && !runtimes.Contains(Matching.ExeName(i.Exe).ToLowerInvariant())
                 && (!Matching.IsBrowser(i.Exe) || Matching.IsBrowserWindow(i.Exe, i.Title));
             if (!standalone) { Notice(i.Name + " isn't open. Start it as usual and it will go to its slot."); return; }
+            Start(i.Name, i.Exe);
+        }
+
+        void Start(string name, string path)
+        {
             try
             {
                 // Through Explorer, so apps don't inherit administrator rights from the dock.
-                if (Program.IsAdmin) Process.Start("explorer.exe", "\"" + i.Exe + "\"");
-                else Process.Start(new ProcessStartInfo(i.Exe) { WorkingDirectory = Path.GetDirectoryName(i.Exe), UseShellExecute = true });
+                if (Program.IsAdmin) Process.Start("explorer.exe", "\"" + path + "\"");
+                else Process.Start(new ProcessStartInfo(path) { WorkingDirectory = Path.GetDirectoryName(path), UseShellExecute = true });
             }
-            catch (Exception e) { Notice("Could not start " + i.Name + ": " + e.Message); }
+            catch (Exception e) { Notice("Could not start " + name + ": " + e.Message); }
         }
 
         bool Reachable(Item i) { return i.Running && Native.IsWindow(i.Hwnd) && !Native.IsHungAppWindow(i.Hwnd); }

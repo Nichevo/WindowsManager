@@ -10,17 +10,29 @@ using System.Windows.Forms;
 
 namespace WindowDock
 {
-    // Appears beside the button under the mouse: the app's name, what it is doing, and
-    // a live picture of its window or the text that is now in a terminal.
+    // A line or more of text in a preview. Quiet ones are explanations, in grey.
+    class Note
+    {
+        public readonly string Text;
+        public readonly bool Quiet;
+        public Rectangle Bounds;
+        public Note(string text, bool quiet) { Text = text; Quiet = quiet; }
+    }
+
+    // Appears beside the button under the mouse: the app's name, what it is doing, its
+    // alerts, and a live picture of its window or the text that is now in a terminal.
+    // Beside a number it shows what that is made up of.
     class Preview : Form
     {
         const int Lines = 18;
+        const TextFormatFlags Wrapped = TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak;
         static readonly Color Back = Color.FromArgb(40, 43, 49), Edge = Color.FromArgb(90, 96, 108), Paper = Color.FromArgb(18, 19, 22),
             Text1 = Color.FromArgb(230, 232, 236), Text2 = Color.FromArgb(170, 175, 184);
 
         IntPtr picture, source;   // and the window it is of
         Rectangle inside;         // where the picture or the text goes
         string name = "", state = "";
+        IList<Note> notes = new Note[0];
         string[] text;
         float scale = 1;
 
@@ -53,11 +65,12 @@ namespace WindowDock
 
         // of is the window to picture, or zero for none. words, when given, are shown
         // instead. The preview goes beside the button, on the side away from the bar.
-        public void Display(string title, string doing, IntPtr of, string[] words, Rectangle button, Rectangle bar, Rectangle screen, float zoom)
+        public void Display(string title, string doing, IList<Note> about, IntPtr of, string[] words, Rectangle button, Rectangle bar, Rectangle screen, float zoom)
         {
             scale = zoom;
             name = title;
             state = doing;
+            notes = about;
             text = words;
             if (words != null) of = IntPtr.Zero;
             if (of != source)
@@ -76,12 +89,22 @@ namespace WindowDock
                 double fit = Math.Min(1, Math.Min(S(380) / (double)size.Width, S(280) / (double)size.Height));
                 area = new Size(Math.Max(1, (int)(size.Width * fit)), Math.Max(1, (int)(size.Height * fit)));
             }
-            int width = area.Width;
+            int width = area.Width, down = pad + head;
             using (Font bold = Face(12, FontStyle.Bold))
             using (Font plain = Face(11, FontStyle.Regular))
-                width = Math.Max(width, Math.Min(S(380), Math.Max(TextRenderer.MeasureText(name, bold).Width, TextRenderer.MeasureText(state, plain).Width)));
-            var box = new Size(width + 2 * pad, head + area.Height + 2 * pad);
-            inside = new Rectangle((box.Width - area.Width) / 2, pad + head, area.Width, area.Height);
+            {
+                int widest = notes.Select(n => TextRenderer.MeasureText(n.Text, plain, Size.Empty, TextFormatFlags.NoPrefix).Width)
+                    .Concat(new[] { TextRenderer.MeasureText(name, bold).Width, TextRenderer.MeasureText(state, plain).Width }).Max();
+                width = Math.Max(width, Math.Min(S(380), widest));
+                foreach (Note n in notes)
+                {
+                    n.Bounds = new Rectangle(pad, down, width, TextRenderer.MeasureText(n.Text, plain, new Size(width, int.MaxValue), Wrapped).Height);
+                    down = n.Bounds.Bottom + S(2);
+                }
+                if (notes.Count > 0) down += S(4);
+            }
+            var box = new Size(width + 2 * pad, down + area.Height + (area.Height > 0 ? pad : 0));
+            inside = new Rectangle((box.Width - area.Width) / 2, down, area.Width, area.Height);
 
             bool top = bar.Width > bar.Height;
             int x = top ? button.Left + (button.Width - box.Width) / 2 : bar.Left > screen.Left + screen.Width / 2 ? bar.Left - box.Width - S(6) : bar.Right + S(6);
@@ -111,7 +134,11 @@ namespace WindowDock
             using (var pen = new Pen(Edge)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             int pad = S(8), wide = Width - 2 * pad;
             using (Font bold = Face(12, FontStyle.Bold)) TextRenderer.DrawText(g, name, bold, new Rectangle(pad, pad - S(2), wide, S(18)), Text1, flags);
-            using (Font plain = Face(11, FontStyle.Regular)) TextRenderer.DrawText(g, state, plain, new Rectangle(pad, pad + S(16), wide, S(16)), Text2, flags);
+            using (Font plain = Face(11, FontStyle.Regular))
+            {
+                TextRenderer.DrawText(g, state, plain, new Rectangle(pad, pad + S(16), wide, S(16)), Text2, flags);
+                foreach (Note n in notes) TextRenderer.DrawText(g, n.Text, plain, n.Bounds, n.Quiet ? Text2 : Text1, Wrapped);
+            }
             if (text == null) return;
             using (var b = new SolidBrush(Paper)) g.FillRectangle(b, inside);
             using (var f = new Font("Consolas", S(11), GraphicsUnit.Pixel))

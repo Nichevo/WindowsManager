@@ -42,8 +42,9 @@ namespace WindowDock
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WindowDock");
+                string feeds = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WindowDock", "feeds");
                 Application.ThreadException += (o, e) => File.AppendAllText(Path.Combine(dir, "errors.log"), DateTime.Now + " " + e.Exception + Environment.NewLine);
-                Application.Run(new Strip(new Dock(dir)));
+                Application.Run(new Strip(new Dock(dir, feeds)));
             }
         }
     }
@@ -51,13 +52,23 @@ namespace WindowDock
     // The slim bar at the edge of the screen: one button per docked window.
     class Strip : Form
     {
-        class Hit { public Rectangle Bounds; public Item Item; public Slot? Head; public Action Click; public string Tip, Key; }
+        // Something on the bar to click or point at: a button, the head of a slot, or a number from another app.
+        class Hit
+        {
+            public Rectangle Bounds;
+            public Item Item;
+            public Slot? Head;
+            public string Feed, Number;   // whose number and which one; just the app's name when there is no Number
+            public Action Click;
+            public string Tip, Key;       // buttons and numbers have a preview instead of a Tip
+            public object What { get { return (object)Item ?? Feed; } }
+        }
 
         class Gap { public int At; public Slot Slot; public Item Before; }
 
         static readonly Color Back = Color.FromArgb(28, 30, 34), Text1 = Color.FromArgb(230, 232, 236),
             Text2 = Color.FromArgb(150, 155, 164), Hover = Color.FromArgb(52, 56, 64), Accent = Color.FromArgb(86, 156, 255),
-            Good = Color.FromArgb(84, 200, 120), Slow = Color.FromArgb(240, 180, 60), Alarm = Color.FromArgb(240, 82, 72);
+            Good = Color.FromArgb(84, 200, 120), Slow = Color.FromArgb(240, 180, 60), Alarm = Color.FromArgb(240, 82, 72), Faint = Color.FromArgb(100, 105, 114);
 
         const int WM_HOTKEY = 0x312, WM_DISPLAYCHANGE = 0x7E, WM_MOUSEACTIVATE = 0x21, APPBAR = 0x401;
         const uint CTRL_ALT = 0x4003;   // plus no-repeat
@@ -75,7 +86,7 @@ namespace WindowDock
         static readonly Slot[] Order = { Slot.Left, Slot.Right, Slot.Side, Slot.Top, Slot.Hold };
         readonly Preview preview = new Preview();
         readonly System.Windows.Forms.Timer hover = new System.Windows.Forms.Timer();   // until a preview opens, then for its text
-        Item spent;        // just clicked: no preview of it until the mouse has been elsewhere
+        object spent;      // just clicked: no preview of it until the mouse has been elsewhere
         string[] words;    // in the terminal the mouse is on
         Item reading;      // the terminal whose text is being fetched
         IntPtr hook;
@@ -297,7 +308,7 @@ namespace WindowDock
             Hit h = hits.FirstOrDefault(x => x.Bounds.Contains(e.Location));
             pressed = e.Button == MouseButtons.Left && h != null ? h.Item : null;
             pressedAt = e.Location;
-            spent = h == null ? null : h.Item;
+            spent = h == null ? null : h.What;
             EndPreview();
         }
 
@@ -321,12 +332,12 @@ namespace WindowDock
             Hit h = hits.FirstOrDefault(x => x.Bounds.Contains(e.Location));
             if ((h == null) != (hot == null) || h != null && h.Bounds != hot.Bounds)
             {
-                bool open = preview.Open, picture = h != null && h.Item != null && dock.Settings.Previews;
-                tip.SetToolTip(this, h == null || picture ? "" : h.Tip);
+                bool open = preview.Open, picture = h != null && h.What != null && dock.Settings.Previews;
                 hot = h;
+                tip.SetToolTip(this, h == null || picture ? "" : h.Tip ?? TipFor(h));
                 words = null;
                 Invalidate();
-                if (h == null || h.Item != spent) spent = null;
+                if (h == null || !Equals(h.What, spent)) spent = null;
                 hover.Stop();
                 if (!picture || spent != null) { EndPreview(); return; }
                 ReadWords();
@@ -342,9 +353,55 @@ namespace WindowDock
 
         void ShowPreview()
         {
-            Item i = hot == null ? null : hot.Item;
-            if (i == null) { EndPreview(); return; }
-            preview.Display(i.Label + (hot.Key == null ? "" : "   " + hot.Key), State(i), i.Hwnd, words, RectangleToScreen(hot.Bounds), Bounds, dock.Monitor.Bounds, scale);
+            string title, doing;
+            var notes = new List<Note>();
+            if (hot == null || !Describe(hot, out title, out doing, notes)) { EndPreview(); return; }
+            preview.Display(title, doing, notes, hot.Item == null ? IntPtr.Zero : hot.Item.Hwnd, words, RectangleToScreen(hot.Bounds), Bounds, dock.Monitor.Bounds, scale);
+        }
+
+        // What to say about the button or number under the mouse. False when it has just gone.
+        bool Describe(Hit h, out string title, out string doing, List<Note> notes)
+        {
+            title = doing = "";
+            Item i = h.Item;
+            Feed f = i != null ? i.Teller : dock.Feeds.All.FirstOrDefault(x => x.Key == h.Feed);
+            if (i == null && f == null) return false;
+            string click = f != null && (f.Button != null || f.Open != "") ? " Click to go to it." : "";
+            if (i != null)
+            {
+                title = i.Label + (h.Key == null ? "" : "   " + h.Key);
+                doing = State(i);
+            }
+            else if (h.Number != null)
+            {
+                Figure n = f.Numbers.FirstOrDefault(x => x.Label == h.Number);
+                if (n == null) return false;
+                title = n.Name + "   " + n.Value;
+                doing = "From " + f.App + (f.Late ? ", last updated at " + f.Written.ToLocalTime().ToShortTimeString() : "") + "." + click;
+                if (n.Detail != "") notes.Add(new Note(n.Detail, false));
+                return true;
+            }
+            else
+            {
+                title = f.App;
+                doing = f.Unseen.Count > 0 ? "Wants your attention." + click : (click + " Right-click to choose its numbers.").Trim();
+            }
+            if (f == null) return true;
+            foreach (AppAlert a in f.Unseen.Take(4))
+            {
+                notes.Add(new Note(a.Title, false));
+                if (a.Detail != "") notes.Add(new Note(a.Detail, true));
+            }
+            if (f.Unseen.Count > 4) notes.Add(new Note("and " + (f.Unseen.Count - 4) + " more", true));
+            return true;
+        }
+
+        // The same as plain text, for when previews are turned off.
+        string TipFor(Hit h)
+        {
+            string title, doing;
+            var notes = new List<Note>();
+            return Describe(h, out title, out doing, notes) ? string.Join("\n", new[] { title, doing }.Concat(notes.Select(n => n.Text))) : "";
         }
 
         void EndPreview()
@@ -386,7 +443,7 @@ namespace WindowDock
             string doing = i.Hung ? "Not responding" : i.News != null ? i.News
                 : i.Program == "" ? (i.Slot == Slot.Hold ? "Open" : i.Visible ? "Showing" : "Hidden")
                 : i.Busy == null ? "Running " + i.Program : i.Program + (i.Busy == true ? " is working" : " is waiting");
-            return doing + (i.Alert ? ", wants your attention. Click to go to it."
+            return doing + (i.Alert || i.Teller != null ? ", wants your attention. Click to go to it."
                 : i.Slot == Slot.Hold ? (i.Visible ? ". Click to put it away." : ", out of sight. Click to open it.")
                 : i.Visible ? ". Click to hide it." : ". Click to show it.");
         }
@@ -406,7 +463,8 @@ namespace WindowDock
                 return;
             }
             Hit h = hits.FirstOrDefault(x => x.Bounds.Contains(e.Location));
-            if (e.Button == MouseButtons.Right) ShowMenu(h != null && h.Item != null ? ItemMenu(h.Item) : h != null && h.Head == Slot.Top ? TopMenu() : h != null && h.Head == Slot.Hold ? HoldMenu() : MainMenu(), PointToScreen(e.Location));
+            if (e.Button == MouseButtons.Right && h != null && h.Feed != null) ShowNumbersMenu();
+            else if (e.Button == MouseButtons.Right) ShowMenu(h != null && h.Item != null ? ItemMenu(h.Item) : h != null && h.Head == Slot.Top ? TopMenu() : h != null && h.Head == Slot.Hold ? HoldMenu() : MainMenu(), PointToScreen(e.Location));
             else if (e.Button == MouseButtons.Left && h != null)
             {
                 tip.SetToolTip(this, "");   // it described the state before this click
@@ -435,8 +493,14 @@ namespace WindowDock
         ContextMenuStrip ItemMenu(Item i)
         {
             var m = new ContextMenuStrip();
-            if (i.Slot == Slot.Hold && i.Visible) m.Items.Add(Entry("Put away", delegate { dock.Hide(i); Invalidate(); }, false));
-            else m.Items.Add(Entry(i.Ended && i.IsHeldTerminal ? "Clear" : !i.Running || i.Slot == Slot.Hold ? "Open" : i.Visible ? "Hide" : "Show", () => dock.Toggle(i, false), false));
+            if (!i.Running) m.Items.Add(Entry(i.Ended && i.IsHeldTerminal ? "Clear" : "Open", () => dock.Toggle(i, false), false));
+            else
+            {
+                bool held = i.Slot == Slot.Hold;
+                if (i.WantsYou) m.Items.Add(Entry("Go to it", () => dock.Toggle(i, false), false));
+                if (i.Visible) m.Items.Add(Entry(held ? "Put away" : "Hide", delegate { dock.Hide(i); Invalidate(); }, false));
+                else m.Items.Add(Entry(held ? "Open" : "Show", delegate { dock.Show(i, true); Invalidate(); }, false));
+            }
             if (WindowDock.Layout.IsPanel(i.Slot) && i.Running) m.Items.Add(Entry("Show only this one (Ctrl+click)", () => dock.Toggle(i, true), false));
             if (dock.HasCompany(i))
             {
@@ -509,6 +573,31 @@ namespace WindowDock
             return m;
         }
 
+        // Which numbers from other apps are on the bar. Stays open, as there can be several to
+        // change, and beside the bar, so you see them come and go.
+        void ShowNumbersMenu()
+        {
+            var m = new ContextMenuStrip();
+            foreach (Feed each in dock.Feeds.All.Where(f => f.Numbers.Count > 0))
+            {
+                Feed f = each;
+                m.Items.Add(new ToolStripMenuItem("From " + f.App) { Enabled = false });
+                foreach (Figure each2 in f.Numbers)
+                {
+                    Figure n = each2;
+                    ToolStripMenuItem row = null;
+                    row = Entry(n.Name, delegate { row.Checked = !row.Checked; dock.SetShown(f, n, row.Checked); }, dock.Shows(f, n));
+                    m.Items.Add(row);
+                }
+            }
+            if (m.Items.Count == 0) m.Items.Add(new ToolStripMenuItem("No app sends numbers at the moment") { Enabled = false });
+            foreach (string file in dock.Feeds.Unreadable) m.Items.Add(new ToolStripMenuItem("Can't make sense of " + file) { Enabled = false });
+            m.Closing += (o, e) => e.Cancel = e.CloseReason == ToolStripDropDownCloseReason.ItemClicked;
+            Point at = Cursor.Position;
+            if (dock.Settings.BarOnTop) at.Y = Bounds.Bottom; else at.X = dock.Settings.DockOnLeft ? Bounds.Right : Bounds.Left - m.PreferredSize.Width;
+            ShowMenu(m, at);
+        }
+
         // Open windows first, each with the slot a click would put it in, then the
         // apps that were in the dock before and are not open now.
         ContextMenuStrip AddMenu()
@@ -570,6 +659,7 @@ namespace WindowDock
             m.Items.Add(HoldChoice("Terminals go to Hold when minimised"));
             m.Items.Add(Entry("Show apps that aren't open", ToggleClosed, s.ShowClosed));
             m.Items.Add(Entry("Show a preview when you point at a button", delegate { s.Previews = !s.Previews; dock.Save(); }, s.Previews));
+            m.Items.Add(Entry("Numbers from other apps...", () => Later(ShowNumbersMenu), false));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Entry("Side panel pushes the browsers over", () => Change(() => s.SideFloats = false), !s.SideFloats));
             m.Items.Add(Entry("Side panel floats on top", () => Change(() => s.SideFloats = true), s.SideFloats));
@@ -775,8 +865,28 @@ namespace WindowDock
             int held = dock.In(Slot.Hold).Count(Listed), others = dock.Settings.Items.Count(Listed) - held;
             int need = top ? 78 + Order.Length * 75 + others * 62 + (held + 2) / 3 * 92 + 150
                 : 42 + Order.Length * 31 + others * 56 + held * 18 + 98;
-            return S(need) > (top ? Width : Height);
+            return S(need + Room(Sent(top), top)) > (top ? Width : Height);
         }
+
+        // What one app has on the bar: a row for each number. A null row is the app's name.
+        class Group { public Feed Feed; public List<Figure> Rows; }
+
+        // The name tells whose numbers these are, and carries the red dot for an app without
+        // a button. On a bar at the top it is only there for that, as it would take up a number's place.
+        List<Group> Sent(bool top)
+        {
+            var groups = new List<Group>();
+            foreach (Feed f in dock.Feeds.All)
+            {
+                List<Figure> rows = f.Numbers.Where(n => dock.Shows(f, n)).ToList();
+                if (f.Unseen.Count > 0 && f.Button == null || rows.Count > 0 && !top) rows.Insert(0, null);
+                if (rows.Count > 0) groups.Add(new Group { Feed = f, Rows = rows });
+            }
+            return groups;
+        }
+
+        // Rows go three to a column when the bar is on top.
+        static int Room(List<Group> groups, bool top) { return groups.Sum(x => 10 + (top ? (x.Rows.Count + 2) / 3 * 84 : x.Rows.Count * 18)); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -841,10 +951,54 @@ namespace WindowDock
                 DrawButton(g, box(36, 48), "+", sign, Text1, "Add a window. You can also drag a window onto the bar.", () => ShowMenu(AddMenu(), Cursor.Position));
                 p += S(38);
                 DrawButton(g, box(36, 48), "\u2261", sign, Text1, "Settings", () => ShowMenu(MainMenu(), Cursor.Position));
+                p += S(38);
+                DrawNumbers(g, small, p, top);
+                // Rows move when a number comes or goes, so the mouse may be on another one now.
+                if (hot != null && hot.Feed != null) hot = hits.FirstOrDefault(h => h.Bounds == hot.Bounds) ?? hot;
                 if (landing != null)
                     using (var pen = new Pen(Accent, S(3)))
                         if (top) g.DrawLine(pen, landing.At, S(4), landing.At, Height - S(4)); else g.DrawLine(pen, S(4), landing.At, Width - S(4), landing.At);
             }
+        }
+
+        // What other apps send, at the far end of the bar.
+        void DrawNumbers(Graphics g, Font small, int from, bool top)
+        {
+            List<Group> groups = Sent(top);
+            int p = Math.Max(from, (top ? Width : Height) - S(Room(groups, top)));
+            using (var pen = new Pen(Hover))
+            using (var big = new Font("Segoe UI", S(11), GraphicsUnit.Pixel))
+                foreach (Group group in groups)
+                {
+                    if (top) g.DrawLine(pen, p, S(10), p, Height - S(10)); else g.DrawLine(pen, S(10), p, Width - S(10), p);
+                    p += S(5);
+                    for (int k = 0; k < group.Rows.Count; k++)
+                    {
+                        Rectangle r = top ? new Rectangle(p + k / 3 * S(84), S(3) + k % 3 * S(18), S(74), S(18)) : new Rectangle((Width - S(62)) / 2, p + k * S(18), S(62), S(18));
+                        if (r.Right > Width || r.Bottom > Height) break;
+                        DrawNumber(g, group.Feed, group.Rows[k], small, big, r);
+                    }
+                    p += S(5) + (top ? (group.Rows.Count + 2) / 3 * S(84) : group.Rows.Count * S(18));
+                }
+        }
+
+        void DrawNumber(Graphics g, Feed f, Figure n, Font small, Font big, Rectangle r)
+        {
+            const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            Glow(g, r);
+            hits.Add(new Hit { Bounds = r, Feed = f.Key, Number = n == null ? null : n.Label, Click = () => dock.GoTo(f) });
+            if (n == null)
+            {
+                bool alert = f.Unseen.Count > 0 && f.Button == null;
+                Write(g, f.App.ToUpper(), small, alert ? Text1 : Text2, Rectangle.FromLTRB(r.Left, r.Top, r.Right - (alert ? S(11) : 0), r.Bottom));
+                if (alert) DrawAlert(g, new Rectangle(r.Right - S(10), r.Top + (r.Height - S(10)) / 2, S(10), S(10)));
+                return;
+            }
+            r.Inflate(-S(2), 0);
+            TextRenderer.DrawText(g, n.Label, small, r, f.Late ? Faint : Text2, flags);
+            r = Rectangle.FromLTRB(r.Left + TextRenderer.MeasureText(g, n.Label, small, r.Size, flags).Width + S(2), r.Top, r.Right, r.Bottom);
+            Font fits = TextRenderer.MeasureText(g, n.Value, big, r.Size, flags).Width <= r.Width ? big : small;
+            TextRenderer.DrawText(g, n.Value, fits, r, f.Late ? Faint : n.Level == "bad" ? Alarm : n.Level == "warn" ? Slow : Text1, flags | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
         }
 
         // The name of a slot, with a switch for the whole of it.
@@ -961,7 +1115,7 @@ namespace WindowDock
         void AddItem(Item i, Rectangle r, int number)
         {
             string key = number > 0 && number < 10 ? "Ctrl+Alt+" + number : null;
-            hits.Add(new Hit { Bounds = r, Item = i, Tip = i.Label + "\n" + State(i) + (key == null ? "" : "\n" + key), Key = key });
+            hits.Add(new Hit { Bounds = r, Item = i, Key = key });
         }
 
         static void DrawAlert(Graphics g, Rectangle r)

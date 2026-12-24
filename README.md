@@ -41,8 +41,44 @@ A red dot appears beside the name when the program stops or starts waiting for y
 
 ## Alerts and previews
 
-- A red dot on a button means the app wants your attention: it flashed its window, or the number in its title went up, as in "(3) Chat". Click the button to go to that window.
+- A red dot on a button means the app wants your attention: it flashed its window, the number in its title went up, as in "(3) Chat", or it sent the dock an alert (see the next section). Click the button to go to that window.
 - Point at a button to see a live picture of its window. For a terminal in Hold you see the last lines of its text.
+
+## Numbers and alerts from other apps
+
+Other programs can show numbers at the end of the bar, such as how busy the PC is, and raise the red dot. Point at a number for details, click it to go to its app, and right-click it to choose which numbers show.
+
+The dock measures nothing itself. It shows what each program keeps in a small file of its own, `%LOCALAPPDATA%\WindowDock\feeds\<name>.json`:
+
+```json
+{
+  "app": "Some app",
+  "pid": 12345,
+  "open": "C:\\path\\to\\app.exe",
+  "numbers": [
+    {"label": "CPU", "name": "Processor", "value": "28%", "level": "ok", "detail": "backup.exe 12%"}
+  ],
+  "alerts": [
+    {"id": "42", "title": "Backup failed", "detail": "The disk is full."}
+  ]
+}
+```
+
+| Field | Means |
+| --- | --- |
+| `app` | The name shown above the numbers |
+| `pid` | The process that the app's windows belong to, so the red dot goes on its button |
+| `profile` | Instead of `pid`, for an app that is a browser window: its `--user-data-dir` folder |
+| `open` | Full path of a program or shortcut that brings up the app's window. A click on a number or an alert runs it, or goes to the docked window if there is no `open`. With `profile` it runs only when that window isn't open |
+| `numbers` | `label` has room for 4 characters and `value` for 9. `name` and `detail` show when you point at it. `level` is "ok", "warn" (yellow) or "bad" (red) |
+| `alerts` | What the user hasn't dealt with yet, newest first. An alert keeps the same `id` for as long as it lasts |
+
+All fields are optional. A program that writes such a file should:
+
+- Write it again every few seconds, even if nothing changed. The numbers turn grey after 30 seconds without an update, and go after 5 minutes.
+- Write to a temporary file and rename that, so the dock never reads half a file.
+- Delete the file when it closes.
+- Leave out passwords and other secrets, as other programs can read the file too.
 
 ## Less clutter
 

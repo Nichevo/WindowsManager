@@ -54,12 +54,13 @@ namespace WindowDock
         [ScriptIgnore] public uint[] Shells = new uint[0];   // one for each tab of a terminal
         [ScriptIgnore] public int QuietLooks;     // how often in a row no program was found in a terminal
         [ScriptIgnore] public bool Hung;
+        [ScriptIgnore] public Feed Teller;        // what its app sends the dock, while there is a new alert in it
         [ScriptIgnore] public bool TabGone;       // the dock took its button off Windows' taskbar
         [ScriptIgnore] public int TabTries;       // how many more times to ask for that
 
         [ScriptIgnore] public bool Running { get { return Hwnd != IntPtr.Zero; } }
         [ScriptIgnore] public bool IsHeldTerminal { get { return Slot == Slot.Hold && Matching.IsTerminal(Class); } }
-        [ScriptIgnore] public bool WantsYou { get { return Alert || News != null; } }
+        [ScriptIgnore] public bool WantsYou { get { return Alert || News != null || Teller != null; } }
 
         // Every terminal looks the same, so in Hold each goes by what is in it now.
         [ScriptIgnore] public string Label { get { return IsHeldTerminal && !Named ? Matching.TerminalName(Title, Program) : Name; } }
@@ -86,11 +87,15 @@ namespace WindowDock
         public bool HoldTerminals { get; set; }   // a terminal goes to Hold when it is minimised
         public bool ShowClosed { get; set; }      // buttons for apps that are not open
         public bool Previews { get; set; }
+        public List<string> HiddenNumbers { get; set; }   // from other apps, as "app/label"
+        public List<string> SeenAlerts { get; set; }      // from other apps, as "app/id", newest first
 
         public Settings()
         {
             Items = new List<Item>();
             Past = new List<Item>();
+            HiddenNumbers = new List<string>();
+            SeenAlerts = new List<string>();
             SideFraction = 0.22;
             TopFraction = 0.3;
             Split = 0.5;
@@ -106,6 +111,8 @@ namespace WindowDock
                 var s = new JavaScriptSerializer().Deserialize<Settings>(File.ReadAllText(path)) ?? new Settings();
                 if (s.Items == null) s.Items = new List<Item>();
                 if (s.Past == null) s.Past = new List<Item>();
+                if (s.HiddenNumbers == null) s.HiddenNumbers = new List<string>();
+                if (s.SeenAlerts == null) s.SeenAlerts = new List<string>();
                 s.SideFraction = Layout.Clamp(s.SideFraction, 0.08, 0.6);
                 s.BigShare = Layout.Clamp(s.BigShare, 0.55, 0.85);
                 foreach (Item i in s.Items) i.Share = Layout.Clamp(i.Share, 0.1, 10);
