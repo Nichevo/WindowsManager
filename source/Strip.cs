@@ -995,8 +995,12 @@ namespace WindowDock
                 return;
             }
             r.Inflate(-S(2), 0);
-            TextRenderer.DrawText(g, n.Label, small, r, f.Late ? Faint : Text2, flags);
-            r = Rectangle.FromLTRB(r.Left + TextRenderer.MeasureText(g, n.Label, small, r.Size, flags).Width + S(2), r.Top, r.Right, r.Bottom);
+            int label = TextRenderer.MeasureText(g, n.Label, small, r.Size, flags).Width + S(2);
+            if (TextRenderer.MeasureText(g, n.Value, small, r.Size, flags).Width <= r.Width - label)   // otherwise the value needs all of the room
+            {
+                TextRenderer.DrawText(g, n.Label, small, r, f.Late ? Faint : Text2, flags);
+                r = Rectangle.FromLTRB(r.Left + label, r.Top, r.Right, r.Bottom);
+            }
             Font fits = TextRenderer.MeasureText(g, n.Value, big, r.Size, flags).Width <= r.Width ? big : small;
             TextRenderer.DrawText(g, n.Value, fits, r, f.Late ? Faint : n.Level == "bad" ? Alarm : n.Level == "warn" ? Slow : Text1, flags | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
         }

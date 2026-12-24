@@ -116,6 +116,7 @@ namespace WindowDock
                 s.SideFraction = Layout.Clamp(s.SideFraction, 0.08, 0.6);
                 s.BigShare = Layout.Clamp(s.BigShare, 0.55, 0.85);
                 foreach (Item i in s.Items) i.Share = Layout.Clamp(i.Share, 0.1, 10);
+                foreach (Item i in s.Items.Concat(s.Past)) i.Class = Matching.StableClass(i.Class);   // older versions saved more of it
                 s.TopFraction = Layout.Clamp(s.TopFraction, Layout.TopMin, 0.7);
                 s.Split = Layout.Clamp(s.Split, 0.1, 0.9);
                 return s;
@@ -331,12 +332,12 @@ namespace WindowDock
             return IsBrowser(exe) && Regex.IsMatch(title ?? "", @"(Edge|Chrome|Firefox|Firefox Private Browsing|Brave|Vivaldi|Opera)\W*$");
         }
 
-        // .NET apps put a code that changes from run to run in their class name.
+        // .NET apps put a code that changes from run to run in their class name, and Qt puts its version there.
         public static string StableClass(string c)
         {
             c = c ?? "";
             if (c.StartsWith("WindowsForms10.")) return "WindowsForms10";
-            return c.StartsWith("HwndWrapper[") ? "HwndWrapper" : c;
+            return c.StartsWith("HwndWrapper[") ? "HwndWrapper" : Regex.Replace(c, @"^Qt\d+Q", "QtQ");
         }
 
         static string Loose(string t) { return Regex.Replace(t ?? "", @"[\d.,%+\-$()\s]+", " ").Trim().ToLowerInvariant(); }
