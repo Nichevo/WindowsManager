@@ -20,6 +20,7 @@ You need Windows 10 or 11 (64-bit). The compiler and .NET Framework 4.8 come wit
 
 - Click **+** on the bar, then click a window. The slot it will go to is shown beside its name, and the arrow beside it lets you choose another.
 - Or drag the window onto the bar and drop it in the section you want.
+- An app goes back to its slot when you open it again, even if you have installed it in another folder since.
 - Windows you remove from the dock are remembered with their name and slot. If they are closed, they are listed under "In the dock before", and a click brings them back.
 
 Hold Shift while you drag a window to drop it into the slot under the mouse. Right-click a button on the bar for more choices, or click the menu button for settings.
@@ -28,6 +29,8 @@ Hold Shift while you drag a window to drop it into the slot under the mouse. Rig
 
 Hold is meant for windows that should keep running without being in the way, such as terminals. A terminal goes there when you minimise it (you can turn that off by right-clicking HOLD). Click its name to open it, and click again or minimise it to put it away.
 
+When you close a terminal that was in Hold and open it again, it goes back there. It stays on the screen while you are in it, and goes out of sight when you turn to another window. The dock knows it by the command it was started with, such as a script, or by its title. It saves a code for that command, not the command itself. One plain shell is like any other, so those only go to Hold when you minimise them. If you don't want a terminal to go back, right-click its name and choose "Remove from dock".
+
 The mark in front of the name shows how it is doing:
 
 | Mark | Means |
@@ -35,7 +38,7 @@ The mark in front of the name shows how it is doing:
 | Green dot | A program is running in it, or working |
 | Green ring | No program is running in it, or the program is waiting for you |
 | Yellow dot | Not responding |
-| Red cross | It closed while it was out of sight |
+| Red cross | It closed while it was out of sight. Click it to clear it, or open the terminal again |
 
 A red dot appears beside the name when the program stops or starts waiting for you while the terminal is out of sight. The dock can only tell that a program is waiting if it shows a spinner in the title while it works, as Claude Code does.
 

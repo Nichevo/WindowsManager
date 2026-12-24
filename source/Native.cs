@@ -123,6 +123,7 @@ namespace WindowDock
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder s, ref int n);
         [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long created, out long exited, out long kernel, out long user);
+        [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int what, IntPtr to, int size, out int needed);
         [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32FirstW")] static extern bool Process32First(IntPtr snap, ref PROCESSENTRY32 e);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")] static extern bool Process32Next(IntPtr snap, ref PROCESSENTRY32 e);
@@ -243,6 +244,29 @@ namespace WindowDock
                 return QueryFullProcessImageName(p, 0, s, ref n) ? s.ToString() : "";
             }
             finally { CloseHandle(p); }
+        }
+
+        // What a process was started with, or "" if Windows won't tell. It can hold passwords, so don't keep it.
+        public static string CommandLine(uint pid)
+        {
+            const int CommandLineInformation = 60;
+            IntPtr p = OpenProcess(0x1000, false, pid), to = IntPtr.Zero;
+            if (p == IntPtr.Zero) return "";
+            try
+            {
+                int size;
+                NtQueryInformationProcess(p, CommandLineInformation, IntPtr.Zero, 0, out size);
+                if (size <= 0) return "";
+                to = Marshal.AllocHGlobal(size);
+                if (NtQueryInformationProcess(p, CommandLineInformation, to, size, out size) != 0) return "";
+                // The length in bytes, then where the text is, just behind.
+                return Marshal.PtrToStringUni(Marshal.ReadIntPtr(to, IntPtr.Size), (ushort)Marshal.ReadInt16(to) / 2);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(to);
+                CloseHandle(p);
+            }
         }
 
         // When a process started, to tell a child from a stranger whose dead parent had the same number.

@@ -445,6 +445,7 @@ namespace WindowDock
                 : i.Program == "" ? (i.Slot == Slot.Hold ? "Open" : i.Visible ? "Showing" : "Hidden")
                 : i.Busy == null ? "Running " + i.Program : i.Program + (i.Busy == true ? " is working" : " is waiting");
             return doing + (i.Alert || i.Teller != null ? ", wants your attention. Click to go to it."
+                : i.Settling ? ". Goes out of sight when you turn to another window."
                 : i.Slot == Slot.Hold ? (i.Visible ? ". Click to put it away." : ", out of sight. Click to open it.")
                 : i.Visible ? ". Click to hide it." : ". Click to show it.");
         }
@@ -618,12 +619,12 @@ namespace WindowDock
                 }
                 Slot best = dock.Suggest(w);
                 Action<Slot> add = s => { if (Native.IsWindow(w.Hwnd)) dock.Add(w, s); Invalidate(); };
-                ToolStripMenuItem row = Entry(Short(w.Title) + "  (" + best + ")", delegate { m.Close(); add(best); }, false);
+                ToolStripMenuItem row = Entry(Short(w.Title) + Goes(best), delegate { m.Close(); add(best); }, false);
                 row.Image = Native.WindowIcon(w.Hwnd, w.Exe);
                 foreach (Slot each2 in Order)
                 {
                     Slot s = each2;
-                    row.DropDownItems.Add(Entry(s.ToString(), () => add(s), s == best));
+                    row.DropDownItems.Add(Entry("Put in " + s, () => add(s), false));
                 }
                 m.Items.Add(row);
             }
@@ -636,7 +637,7 @@ namespace WindowDock
             foreach (Item each in past)
             {
                 Item i = each;
-                ToolStripMenuItem row = Entry(Short(i.Name) + "  (" + i.Slot + ")", delegate { m.Close(); dock.BringBack(i); }, false);
+                ToolStripMenuItem row = Entry(Short(i.Name) + Goes(i.Slot), delegate { m.Close(); dock.BringBack(i); }, false);
                 row.Image = i.Icon ?? Native.WindowIcon(IntPtr.Zero, i.Exe);
                 row.DropDownItems.Add(Entry("Bring back", () => dock.BringBack(i), false));
                 row.DropDownItems.Add(Entry("Forget", () => dock.Forget(i), false));
@@ -646,6 +647,8 @@ namespace WindowDock
             m.Items.Add(Entry("Add several at once...", Choose, false));
             return m;
         }
+
+        static string Goes(Slot to) { return "  \u2192  " + to; }
 
         static string Short(string s) { return s.Length <= 48 ? s : s.Substring(0, 47).TrimEnd() + "\u2026"; }
 

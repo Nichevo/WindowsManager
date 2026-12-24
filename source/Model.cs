@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
@@ -31,6 +33,7 @@ namespace WindowDock
         public bool Named { get; set; }       // the user chose the name, so it doesn't follow the title
         public bool OffTaskbar { get; set; }  // no button on Windows' own taskbar
         public bool Away { get; set; }        // in Hold and out of sight
+        public string Command { get; set; }   // a code for what a terminal was started with, see Matching.Print
 
         public Item() { Share = 1; }
 
@@ -38,6 +41,7 @@ namespace WindowDock
         [ScriptIgnore] public uint Pid;
         [ScriptIgnore] public bool Visible;
         [ScriptIgnore] public bool Floating;     // dragged to another screen; left alone until shown again
+        [ScriptIgnore] public bool Settling;     // just opened again, and goes back into Hold once the user turns to another window
         [ScriptIgnore] public bool WasShown;     // comes back when the side panel is reopened
         [ScriptIgnore] public bool HiddenByUs;
         [ScriptIgnore] public bool RaisedByUs;   // made topmost by the dock, so the dock must undo it
@@ -70,6 +74,7 @@ namespace WindowDock
     {
         public List<Item> Items { get; set; }
         public List<Item> Past { get; set; }   // removed from the dock, newest first, to bring back with the same slot and name
+        public List<Item> HeldBefore { get; set; }   // terminals that closed while in Hold, newest first, to go back there when they are opened again
         public double SideFraction { get; set; }
         [ScriptIgnore] public Slot? Full;      // Left or Right while it fills the screen
         [ScriptIgnore] public int SideLeast;   // width needed by a side window that will not go narrower
@@ -94,6 +99,7 @@ namespace WindowDock
         {
             Items = new List<Item>();
             Past = new List<Item>();
+            HeldBefore = new List<Item>();
             HiddenNumbers = new List<string>();
             SeenAlerts = new List<string>();
             SideFraction = 0.22;
@@ -111,6 +117,7 @@ namespace WindowDock
                 var s = new JavaScriptSerializer().Deserialize<Settings>(File.ReadAllText(path)) ?? new Settings();
                 if (s.Items == null) s.Items = new List<Item>();
                 if (s.Past == null) s.Past = new List<Item>();
+                if (s.HeldBefore == null) s.HeldBefore = new List<Item>();
                 if (s.HiddenNumbers == null) s.HiddenNumbers = new List<string>();
                 if (s.SeenAlerts == null) s.SeenAlerts = new List<string>();
                 s.SideFraction = Layout.Clamp(s.SideFraction, 0.08, 0.6);
@@ -134,6 +141,23 @@ namespace WindowDock
             Past.RemoveAll(p => p == i || Matching.SameKind(p, i) && p.Title == i.Title);
             Past.Insert(0, i);
             if (Past.Count > 20) Past.RemoveRange(20, Past.Count - 20);
+        }
+
+        // The dock can't start a terminal again, so a closed one leaves the bar. It is remembered if
+        // there is something to know it by when the user opens it again: bare shells are all alike.
+        public void RememberHeld(Item i)
+        {
+            Items.Remove(i);
+            i.Window = 0;
+            if (string.IsNullOrEmpty(i.Command) && !Matching.Telling(i.Title)) return;
+            HeldBefore.Insert(0, i);
+            if (HeldBefore.Count > 30) HeldBefore.RemoveRange(30, HeldBefore.Count - 30);
+        }
+
+        // The user took a terminal out of Hold, so another one like it should not go there by itself.
+        public void ForgetHeld(Item i)
+        {
+            HeldBefore.RemoveAll(h => Matching.Shared(h.Command, i.Command) || Matching.Telling(i.Title) && Matching.SameTitle(h.Title, i.Title));
         }
 
         public void Save(string path)
@@ -307,7 +331,7 @@ namespace WindowDock
     {
         public IntPtr Hwnd;
         public uint Pid;
-        public string Title, Class, Exe, Profile;
+        public string Title, Class, Exe, Profile, Command;
         public bool Shown;
         public bool Locked;   // runs as administrator and the dock does not
     }
@@ -342,6 +366,13 @@ namespace WindowDock
 
         static string Loose(string t) { return Regex.Replace(t ?? "", @"[\d.,%+\-$()\s]+", " ").Trim().ToLowerInvariant(); }
 
+        // Apart from numbers, as in versions and prices, and marks in front.
+        public static bool SameTitle(string a, string b)
+        {
+            string x = Loose(Unmarked(a)), y = Loose(Unmarked(b));
+            return x.Length > 2 && x == y;
+        }
+
         // Many apps title their windows "document - app". This is the part that stays the same.
         static string Ending(string t)
         {
@@ -364,8 +395,11 @@ namespace WindowDock
 
         public static bool SameKind(Item a, Item b)
         {
-            return SamePath(a.Exe, b.Exe) && a.Class == b.Class && string.Equals(a.Profile ?? "", b.Profile ?? "", StringComparison.OrdinalIgnoreCase);
+            return SameProgram(a.Exe, b.Exe) && a.Class == b.Class && string.Equals(a.Profile ?? "", b.Profile ?? "", StringComparison.OrdinalIgnoreCase);
         }
+
+        // Wherever it is installed.
+        static bool SameProgram(string a, string b) { return string.Equals(ExeName(a), ExeName(b), StringComparison.OrdinalIgnoreCase); }
 
         // Where a window most likely belongs: its old slot, or else one that suits
         // its shape, where it is now and where the same app's other windows are.
@@ -379,7 +413,7 @@ namespace WindowDock
                 : at.Left + at.Width / 2 < work.Left + work.Width / 2 ? Slot.Left : Slot.Right;
             // An app can have both a big window and small popups, so follow another of
             // its windows only from panel to panel, or between Left and Right.
-            Item kin = known.FirstOrDefault(i => SameApp(i, w) && i.Class == StableClass(w.Class)
+            Item kin = known.FirstOrDefault(i => SameApp(i, w, true) && i.Class == StableClass(w.Class)
                 && (at.IsEmpty || Layout.IsPanel(i.Slot) == Layout.IsPanel(shape)));
             return kin != null ? kin.Slot : shape;
         }
@@ -403,18 +437,58 @@ namespace WindowDock
                 .Select(p => ProgramIn(p.Pid, all, younger, depth + 1)).FirstOrDefault(p => p != "") ?? "";
         }
 
-        // What to call a terminal: its title without the marks some programs put in
-        // front, or what runs in it when the title says no more than which shell it is.
+        // What to call a terminal: its title, or what runs in it when the title says no
+        // more than which shell it is.
         public static string TerminalName(string title, string program)
+        {
+            string t = Unmarked(title);
+            bool plain = OnlyShell(t);
+            if (IsPath(t)) t = ExeName(t.TrimEnd('\\', '/'));
+            if (!string.IsNullOrEmpty(program) && (plain || Shells.Contains(t.ToLowerInvariant()))) return program;
+            return t.Length > 0 ? t : "terminal";
+        }
+
+        // Without the marks some programs put in front, and without the shell when it adds the command it runs.
+        static string Unmarked(string title)
         {
             string t = Regex.Replace(title ?? "", @"^[\s\p{S}*\u2022\u00b7-[~]]+", "");
             Match m = Regex.Match(t, @"^\S:\\.*\.exe\s+-\s+(.+)$", RegexOptions.IgnoreCase);
-            if (m.Success) t = m.Groups[1].Value;
-            t = t.Trim();
-            bool plain = Regex.IsMatch(t, @"^(Command Prompt|Windows PowerShell|PowerShell( \d+)?( \(x\d+\))?|(Windows )?Terminal|~|\S:\\?|\S:\\Users\\[^\\]+\\?)?$", RegexOptions.IgnoreCase);
-            if (Regex.IsMatch(t, @"^(\S:[\\/]|[\\/~])|\.exe$", RegexOptions.IgnoreCase)) t = ExeName(t.TrimEnd('\\', '/'));
-            if (!string.IsNullOrEmpty(program) && (plain || Shells.Contains(t.ToLowerInvariant()))) return program;
-            return t.Length > 0 ? t : "terminal";
+            return (m.Success ? m.Groups[1].Value : t).Trim();
+        }
+
+        static bool OnlyShell(string t)
+        {
+            return Regex.IsMatch(t, @"^(Command Prompt|Windows PowerShell|PowerShell( \d+)?( \(x\d+\))?|(Windows )?Terminal|~|\S:\\?|\S:\\Users\\[^\\]+\\?)?$", RegexOptions.IgnoreCase);
+        }
+
+        static bool IsPath(string t) { return Regex.IsMatch(t, @"^(\S:[\\/]|[\\/~])|\.exe$", RegexOptions.IgnoreCase); }
+
+        // Whether a title says more about a terminal than which shell it is or which folder it is in.
+        public static bool Telling(string title)
+        {
+            string t = Unmarked(title);
+            return t.Length > 2 && !OnlyShell(t) && !IsPath(t) && !Shells.Contains(t.ToLowerInvariant());
+        }
+
+        // A short code for the command a terminal was started with, such as a script, to know it by when it
+        // is opened again. The command itself is not kept, as it can hold a password. Empty for a bare shell.
+        public static string Print(string exe, string command)
+        {
+            string name = ExeName(exe);
+            if (name == "" || string.IsNullOrEmpty(command)) return "";
+            if (Shells.Contains(name.ToLowerInvariant()) || name.Equals("wsl", StringComparison.OrdinalIgnoreCase))
+            {
+                string rest = Regex.Replace(command, "^\\s*(\"[^\"]*\"|.*?" + Regex.Escape(name) + "(\\.exe)?(?=\\s|$))", "", RegexOptions.IgnoreCase);
+                rest = Regex.Replace(rest, @"\s(-d|--distribution(-id)?|--cd|-ExecutionPolicy|-ep)\s+(""[^""]*""|\S+)|\s~(?=\s|$)", "", RegexOptions.IgnoreCase);
+                if (!Regex.IsMatch(rest, @"\s[^\s/-]")) return "";   // nothing but switches
+            }
+            using (SHA256 h = SHA256.Create()) return BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(command)), 0, 6).Replace("-", "").ToLowerInvariant();
+        }
+
+        // Whether two terminals have a tab that was started with the same command.
+        public static bool Shared(string a, string b)
+        {
+            return !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) && a.Split(' ').Intersect(b.Split(' ')).Any();
         }
 
         // Some programs show in the title whether they are busy. Claude Code and Codex turn a
@@ -434,9 +508,9 @@ namespace WindowDock
             return m.Success ? int.Parse(m.Groups[1].Value) : 0;
         }
 
-        static bool SameApp(Item i, WindowInfo w)
+        static bool SameApp(Item i, WindowInfo w, bool moved)
         {
-            return SamePath(i.Exe, w.Exe)
+            return SameProgram(i.Exe, w.Exe) && (moved || SamePath(i.Exe, w.Exe))
                 && string.Equals(i.Profile ?? "", w.Profile ?? "", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -464,6 +538,7 @@ namespace WindowDock
 
         // Pairs waiting items with open windows, surest matches first. The last
         // round accepts a changed title only if it leaves no doubt which window it is.
+        // Then the same again for apps that were installed in another folder.
         public static List<KeyValuePair<Item, WindowInfo>> Pair(List<Item> items, List<WindowInfo> windows)
         {
             var result = new List<KeyValuePair<Item, WindowInfo>>();
@@ -472,20 +547,22 @@ namespace WindowDock
             var rounds = new Func<Item, WindowInfo, bool>[]
             {
                 (i, w) => i.Window != 0 && i.Window == w.Hwnd.ToInt64(),
-                (i, w) => i.Title == w.Title,
-                (i, w) => Loose(i.Title).Length > 2 && Loose(i.Title) == Loose(w.Title),
-                (i, w) => !IsBrowser(i.Exe) && Ending(i.Title).Length > 2 && Ending(i.Title) == Ending(w.Title),
+                (i, w) => Shared(i.Command, w.Command),
+                (i, w) => i.Title == w.Title && (Telling(i.Title) || !i.IsHeldTerminal),
+                (i, w) => SameTitle(i.Title, w.Title) && (Telling(i.Title) || !i.IsHeldTerminal),
+                (i, w) => !IsBrowser(i.Exe) && !i.IsHeldTerminal && SameTitle(Ending(i.Title), Ending(w.Title)),
                 (i, w) => i.AnyTitle && IsBrowserWindow(i.Exe, i.Title) == IsBrowserWindow(w.Exe, w.Title)
             };
-            foreach (var ok in rounds)
-                foreach (Item i in waiting.ToArray())
-                {
-                    WindowInfo hit = free.FirstOrDefault(w => SameApp(i, w) && i.Class == StableClass(w.Class) && ok(i, w));
-                    if (hit == null) continue;
-                    result.Add(new KeyValuePair<Item, WindowInfo>(i, hit));
-                    waiting.Remove(i);
-                    free.Remove(hit);
-                }
+            foreach (bool moved in new[] { false, true })
+                foreach (var ok in rounds)
+                    foreach (Item i in waiting.ToArray())
+                    {
+                        WindowInfo hit = free.FirstOrDefault(w => SameApp(i, w, moved) && i.Class == StableClass(w.Class) && ok(i, w));
+                        if (hit == null) continue;
+                        result.Add(new KeyValuePair<Item, WindowInfo>(i, hit));
+                        waiting.Remove(i);
+                        free.Remove(hit);
+                    }
             return result;
         }
     }

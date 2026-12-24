@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
-using System.Management;
 using System.Text.RegularExpressions;
 
 namespace WindowDock
@@ -19,6 +18,7 @@ namespace WindowDock
         readonly Dictionary<uint, string> exes = new Dictionary<uint, string>();
         readonly Dictionary<uint, string> profiles = new Dictionary<uint, string>();
         readonly Dictionary<uint, bool> locked = new Dictionary<uint, bool>();
+        readonly HashSet<IntPtr> takenOut = new HashSet<IntPtr>();   // windows the user removed from the dock, not to be put back by itself
         DateTime quietUntil;   // ignore state changes the dock itself just caused
         DateTime nextLook, nextTabs;
         IntPtr dragging;
@@ -119,18 +119,8 @@ namespace WindowDock
         // folder is kept: the rest of the command line can hold a sign-in token.
         static string BrowserProfile(uint pid)
         {
-            try
-            {
-                using (var q = new ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + pid))
-                using (var rows = q.Get())
-                    foreach (ManagementBaseObject o in rows)
-                    {
-                        Match m = Regex.Match(Convert.ToString(o["CommandLine"]), "--user-data-dir=(?:\"([^\"]+)\"|([^\"]+?)(?=\"|\\s--|\\s*$))");
-                        if (m.Success) return m.Groups[1].Value + m.Groups[2].Value;
-                    }
-            }
-            catch (Exception) { }
-            return "";
+            Match m = Regex.Match(Native.CommandLine(pid), "--user-data-dir=(?:\"([^\"]+)\"|([^\"]+?)(?=\"|\\s--|\\s*$))");
+            return m.Groups[1].Value + m.Groups[2].Value;
         }
 
         static bool OnScreen(IntPtr h) { return Native.IsWindowVisible(h) && !Native.IsIconic(h); }
@@ -167,7 +157,8 @@ namespace WindowDock
                 if (i.Slot == Slot.Hold)
                 {
                     bool put = !now && !i.HiddenByUs && !desktop;   // minimising one puts it away
-                    if (put) HideWindow(i); else if (now && !i.Visible) Show(i, true); else continue;
+                    bool left = now && i.Settling && !desktop && Whose(front) != i && Native.Pid(front) != ownPid;
+                    if (put || left) HideWindow(i); else if (now && !i.Visible) Show(i, true); else continue;
                     changed = true;
                     continue;
                 }
@@ -179,22 +170,30 @@ namespace WindowDock
                 relayout = true;
             }
 
-            List<Item> waiting = Settings.Items.Where(i => !(i.Ended && i.IsHeldTerminal) && (!i.Running || (!i.Visible && !i.HiddenByUs && !Native.IsWindowVisible(i.Hwnd)))).ToList();
+            List<Item> waiting = Settings.Items.Where(i => !i.Running || (!i.Visible && !i.HiddenByUs && !Native.IsWindowVisible(i.Hwnd))).Concat(Settings.HeldBefore).ToList();
             if (waiting.Count > 0 || Settings.HoldTerminals)
             {
                 var taken = new HashSet<IntPtr>(Settings.Items.Where(i => i.Running).Select(i => i.Hwnd));
                 List<WindowInfo> free = OpenWindows().Where(w => !w.Locked && !taken.Contains(w.Hwnd)).ToList();
-                foreach (var pair in Matching.Pair(waiting, free))
+                takenOut.RemoveWhere(h => !Native.IsWindow(h));
+                List<WindowInfo> welcome = free.Where(w => !takenOut.Contains(w.Hwnd)).ToList();
+                if (waiting.Any(i => !string.IsNullOrEmpty(i.Command))) ReadCommands(welcome.Where(w => Matching.IsTerminal(w.Class)).ToList());
+                foreach (var pair in Matching.Pair(waiting, welcome))
                 {
                     bool same = pair.Key.Window == pair.Value.Hwnd.ToInt64();
+                    if (Settings.HeldBefore.Remove(pair.Key)) Settings.Items.Add(pair.Key);
                     Bind(pair.Key, pair.Value);
                     free.Remove(pair.Value);
                     changed = true;
-                    if (pair.Key.Slot == Slot.Hold) Rejoin(pair.Key, same && pair.Key.Away);
+                    if (pair.Key.Slot == Slot.Hold) Rejoin(pair.Key, same);
                     else if (pair.Value.Shown) Show(pair.Key, true);
                 }
-                // A terminal can't be started again by the dock, so a closed one is not worth a button.
-                if (Settings.Items.RemoveAll(i => i.IsHeldTerminal && !i.Running && !i.Ended) > 0) { changed = true; Save(); }
+                foreach (Item i in Settings.Items.Where(i => i.IsHeldTerminal && !i.Running && !i.Ended).ToArray())
+                {
+                    Settings.RememberHeld(i);
+                    changed = true;
+                    Save();
+                }
                 if (Settings.HoldTerminals && !desktop)
                     foreach (WindowInfo w in free.Where(w => !w.Shown && Matching.IsTerminal(w.Class))) { Add(w, Slot.Hold); changed = true; }
             }
@@ -240,7 +239,7 @@ namespace WindowDock
             bool updated = i.Exe != w.Exe || i.Window != w.Hwnd.ToInt64();
             i.Exe = w.Exe;
             i.Window = w.Hwnd.ToInt64();
-            i.Visible = i.HiddenByUs = i.RaisedByUs = i.Floating = i.Alert = i.Ended = i.TabGone = false;
+            i.Visible = i.HiddenByUs = i.RaisedByUs = i.Floating = i.Settling = i.Alert = i.Ended = i.TabGone = false;
             i.News = null;
             i.Unread = Matching.Unread(w.Title);
             i.TabTries = 3;
@@ -254,7 +253,7 @@ namespace WindowDock
         static void Unbind(Item i)
         {
             i.Hwnd = IntPtr.Zero;
-            i.Visible = i.HiddenByUs = i.RaisedByUs = i.Floating = i.Alert = i.TabGone = i.Hung = false;
+            i.Visible = i.HiddenByUs = i.RaisedByUs = i.Floating = i.Settling = i.Alert = i.TabGone = i.Hung = false;
             i.News = null;
             i.Program = "";
             i.Busy = null;
@@ -281,6 +280,7 @@ namespace WindowDock
             Bind(i, w);
             FitTop(i, slot);
             i.Slot = slot;
+            takenOut.Remove(w.Hwnd);
             if (slot == Slot.Hold) HideWindow(i); else Show(i, true);
             KeepTab(i);
             Save();
@@ -355,6 +355,7 @@ namespace WindowDock
             bool shown = i.Visible;
             if (from == Slot.Hold && slot != from)
             {
+                Settings.ForgetHeld(i);
                 i.Name = i.Label;
                 i.News = null;
                 i.Program = "";
@@ -415,11 +416,12 @@ namespace WindowDock
                 if (i.Slot == Slot.Hold) Show(i, true);   // so the user sees where it is
                 else if (i.HiddenByUs) Native.ShowWindow(i.Hwnd, Native.SW_SHOWNOACTIVATE);
                 ReturnTab(i);
+                takenOut.Add(i.Hwnd);
             }
             Settings.Items.Remove(i);
             Unbind(i);
             i.Ended = i.Away = false;
-            if (!i.IsHeldTerminal) Settings.Remember(i);
+            if (i.IsHeldTerminal) Settings.ForgetHeld(i); else Settings.Remember(i);
             SaveHidden();
             Arrange();
             Save();
@@ -504,7 +506,7 @@ namespace WindowDock
             if (!Reachable(i)) return;
             Quiet();
             Lower(i);
-            i.Visible = false;
+            i.Visible = i.Settling = false;
             if (i.Slot == Slot.Hold)
             {
                 i.Away = true;
@@ -587,13 +589,14 @@ namespace WindowDock
 
         // ---- Hold: windows that wait out of sight ----
 
-        // A window that belongs in Hold was found. It goes back out of sight if the user left
-        // it there or it is minimised, but one that has just been started should not vanish.
-        void Rejoin(Item i, bool away)
+        // A window that belongs in Hold was found. The same one as before goes back out of sight if
+        // the user left it there. One that was opened again does so as soon as the user is elsewhere.
+        void Rejoin(Item i, bool same)
         {
-            i.Away = away;
+            i.Away &= same;
+            i.Settling = !same;
             i.Visible = OnScreen(i.Hwnd);
-            if (away || !i.Visible) HideWindow(i);
+            if (i.Away || !i.Visible) HideWindow(i);
         }
 
         // Opens it where it was, ready to type in.
@@ -601,7 +604,7 @@ namespace WindowDock
         {
             Quiet();
             i.Visible = true;
-            i.HiddenByUs = i.Away = false;
+            i.HiddenByUs = i.Away = i.Settling = false;
             i.News = null;
             if (!OnScreen(i.Hwnd)) Native.ShowWindow(i.Hwnd, Native.IsIconic(i.Hwnd) ? Native.SW_RESTORE : Native.SW_SHOW);
             Native.SetForegroundWindow(i.Hwnd);
@@ -628,7 +631,7 @@ namespace WindowDock
         {
             i.Ended = false;
             i.News = null;
-            if (i.IsHeldTerminal) { Settings.Items.Remove(i); Save(); } else Launch(i);
+            if (i.IsHeldTerminal) { Settings.RememberHeld(i); Save(); } else Launch(i);
             Changed();
         }
 
@@ -647,15 +650,14 @@ namespace WindowDock
                 i.Hung = hung;
                 if (!i.IsHeldTerminal) continue;
                 string title = Native.Title(i.Hwnd);
+                if (title == "") continue;   // it is just closing, and is known by its last title
                 changed |= title != i.Title;
                 i.Title = title;
                 if (all == null) { all = Native.Processes(); tabs = Native.TerminalTabs(); }
-                List<uint> shells;
-                if (!tabs.TryGetValue(i.Hwnd, out shells))
-                    shells = i.Class == "ConsoleWindowClass" ? new List<uint> { i.Pid }
-                        : i.Class == "CASCADIA_HOSTING_WINDOW_CLASS" ? new List<uint>()   // one process has all its windows
-                        : all.Where(p => p.Parent == i.Pid).Select(p => p.Pid).ToList();
+                List<uint> shells = ShellsIn(i.Hwnd, i.Pid, i.Class, all, tabs);
                 i.Shells = shells.ToArray();
+                string command = CommandOf(shells);
+                if (command != "" && command != i.Command) { i.Command = command; Save(); }
                 string program = string.Join(", ", shells.Select(p => Matching.ProgramIn(p, all, Younger)).Where(p => p != "").Distinct());
                 // A program that turned a spinner is not working once that has gone.
                 bool? busy = program == "" ? null : Matching.Busy(title) ?? (i.Busy != null && program == i.Program ? false : (bool?)null);
@@ -672,6 +674,30 @@ namespace WindowDock
             return changed;
         }
 
+        // The shells in a terminal window, one for each tab.
+        static List<uint> ShellsIn(IntPtr h, uint pid, string cls, List<Native.ProcessData> all, Dictionary<IntPtr, List<uint>> tabs)
+        {
+            List<uint> shells;
+            return tabs.TryGetValue(h, out shells) ? shells
+                : cls == "ConsoleWindowClass" ? new List<uint> { pid }
+                : cls == "CASCADIA_HOSTING_WINDOW_CLASS" ? new List<uint>()   // one process has all its windows
+                : all.Where(p => p.Parent == pid).Select(p => p.Pid).ToList();
+        }
+
+        static string CommandOf(List<uint> shells)
+        {
+            return string.Join(" ", shells.Select(p => Matching.Print(Native.ProcessPath(p), Native.CommandLine(p))).Where(c => c != "").Distinct().OrderBy(c => c));
+        }
+
+        // The title of a terminal changes with what runs in it, so it is better known by how it was started.
+        static void ReadCommands(List<WindowInfo> terminals)
+        {
+            if (terminals.Count == 0) return;
+            List<Native.ProcessData> all = Native.Processes();
+            Dictionary<IntPtr, List<uint>> tabs = Native.TerminalTabs();
+            foreach (WindowInfo w in terminals) w.Command = CommandOf(ShellsIn(w.Hwnd, w.Pid, w.Class, all, tabs));
+        }
+
         static bool Younger(uint child, uint parent)
         {
             long c = Native.Started(child), p = Native.Started(parent);
@@ -681,11 +707,12 @@ namespace WindowDock
         // ---- alerts ----
 
         // An app asks for attention by flashing one of its windows. Windows passes that on
-        // even for a window that is hidden or has no button on its taskbar.
+        // even for a window that is hidden or has no button on its taskbar. A window that
+        // opens behind others flashes too, which means nothing if it is on its way to Hold.
         public void Flashed(IntPtr h)
         {
             Item i = Whose(h);
-            if (i == null || i.Alert || Whose(Native.GetForegroundWindow()) == i) return;
+            if (i == null || i.Alert || i.Settling || Whose(Native.GetForegroundWindow()) == i) return;
             i.Alert = true;
             Changed();
         }
