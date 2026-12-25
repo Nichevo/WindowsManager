@@ -863,13 +863,19 @@ namespace WindowDock
         // Apps that are not open are left out unless the user wants to see them.
         bool Listed(Item i) { return i.Running || i.Ended || dock.Settings.ShowClosed; }
 
-        // Whether the buttons would run off the bar with their names under them.
-        bool Crowded(bool top)
+        // Names go when there is no room for them: first those above the numbers, then those under the buttons.
+        void Fit(bool top, out bool named, out List<Group> sent)
         {
-            int held = dock.In(Slot.Hold).Count(Listed), others = dock.Settings.Items.Count(Listed) - held;
-            int need = top ? 78 + Order.Length * 75 + others * 62 + (held + 2) / 3 * 92 + 150
-                : 42 + Order.Length * 31 + others * 56 + held * 18 + 98;
-            return S(need + Room(Sent(top), top)) > (top ? Width : Height);
+            int held = dock.In(Slot.Hold).Count(Listed), others = dock.Settings.Items.Count(Listed) - held, tries = 0;
+            do
+            {
+                named = tries < 2;
+                sent = Sent(top, tries % 2 == 0);
+                int need = top ? 78 + Order.Length * 75 + others * (named ? 62 : 46) + (held + 2) / 3 * 92 + 150
+                    : 42 + Order.Length * 31 + others * (named ? 56 : 38) + held * 18 + 98;
+                if (S(need + Room(sent, top)) <= (top ? Width : Height)) return;
+            }
+            while (++tries < 4);
         }
 
         // What one app has on the bar: a row for each number. A null row is the app's name.
@@ -877,13 +883,13 @@ namespace WindowDock
 
         // The name tells whose numbers these are, and carries the red dot for an app without
         // a button. On a bar at the top it is only there for that, as it would take up a number's place.
-        List<Group> Sent(bool top)
+        List<Group> Sent(bool top, bool heads)
         {
             var groups = new List<Group>();
             foreach (Feed f in dock.Feeds.All)
             {
                 List<Figure> rows = f.Numbers.Where(n => dock.Shows(f, n)).ToList();
-                if (f.Unseen.Count > 0 && f.Button == null || rows.Count > 0 && !top) rows.Insert(0, null);
+                if (f.Unseen.Count > 0 && f.Button == null || rows.Count > 0 && heads && !top) rows.Insert(0, null);
                 if (rows.Count > 0) groups.Add(new Group { Feed = f, Rows = rows });
             }
             return groups;
@@ -899,7 +905,9 @@ namespace WindowDock
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             hits.Clear();
             gaps.Clear();
-            bool top = dock.Settings.BarOnTop, named = !Crowded(top);
+            bool top = dock.Settings.BarOnTop, named;
+            List<Group> sent;
+            Fit(top, out named, out sent);
             int p = S(8);   // how far along the bar we are
             // A box on the bar: its length along the bar and its size across it.
             Func<int, int, Rectangle> box = (len, across) => top
@@ -956,7 +964,7 @@ namespace WindowDock
                 p += S(38);
                 DrawButton(g, box(36, 48), "\u2261", sign, Text1, "Settings", () => ShowMenu(MainMenu(), Cursor.Position));
                 p += S(38);
-                DrawNumbers(g, small, p, top);
+                DrawNumbers(g, sent, small, p, top);
                 // Rows move when a number comes or goes, so the mouse may be on another one now.
                 if (hot != null && hot.Feed != null) hot = hits.FirstOrDefault(h => h.Bounds == hot.Bounds) ?? hot;
                 if (landing != null)
@@ -966,9 +974,8 @@ namespace WindowDock
         }
 
         // What other apps send, at the far end of the bar.
-        void DrawNumbers(Graphics g, Font small, int from, bool top)
+        void DrawNumbers(Graphics g, List<Group> groups, Font small, int from, bool top)
         {
-            List<Group> groups = Sent(top);
             int p = Math.Max(from, (top ? Width : Height) - S(Room(groups, top)));
             using (var pen = new Pen(Hover))
             using (var big = new Font("Segoe UI", S(11), GraphicsUnit.Pixel))
@@ -978,7 +985,7 @@ namespace WindowDock
                     p += S(5);
                     for (int k = 0; k < group.Rows.Count; k++)
                     {
-                        Rectangle r = top ? new Rectangle(p + k / 3 * S(84), S(3) + k % 3 * S(18), S(74), S(18)) : new Rectangle((Width - S(62)) / 2, p + k * S(18), S(62), S(18));
+                        Rectangle r = top ? new Rectangle(p + k / 3 * S(84), S(3) + k % 3 * S(18), S(74), S(18)) : new Rectangle((Width - S(66)) / 2, p + k * S(18), S(66), S(18));
                         if (r.Right > Width || r.Bottom > Height) break;
                         DrawNumber(g, group.Feed, group.Rows[k], small, big, r);
                     }
@@ -994,19 +1001,25 @@ namespace WindowDock
             if (n == null)
             {
                 bool alert = f.Unseen.Count > 0 && f.Button == null;
-                TextRenderer.DrawText(g, f.App.ToUpper(), small, Rectangle.FromLTRB(r.Left - S(1), r.Top, r.Right - (alert ? S(9) : -S(1)), r.Bottom), alert ? Text1 : Text2, flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+                Rectangle room = Rectangle.FromLTRB(r.Left, r.Top, r.Right - (alert ? S(9) : 0), r.Bottom);
+                string name = f.App.ToUpper();
+                if (TextRenderer.MeasureText(g, name, small, r.Size, flags).Width > room.Width) name = f.App;   // small letters take less room
+                TextRenderer.DrawText(g, name, small, room, alert ? Text1 : Text2, flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
                 if (alert) DrawAlert(g, new Rectangle(r.Right - S(9), r.Top + (r.Height - S(10)) / 2, S(10), S(10)));
                 return;
             }
             r.Inflate(-S(2), 0);
-            int label = TextRenderer.MeasureText(g, n.Label, small, r.Size, flags).Width + S(2);
-            if (TextRenderer.MeasureText(g, n.Value, small, r.Size, flags).Width <= r.Width - label)   // otherwise the value needs all of the room
+            Func<string, int> wide = t => TextRenderer.MeasureText(g, t, small, r.Size, flags).Width;
+            string label = n.Label;
+            int left = r.Width - wide(n.Value) - S(2);
+            while (label.Length > 3 && wide(label) > left) label = label.Substring(0, label.Length - 1);
+            if (wide(label) <= left)   // otherwise the value needs all of the room
             {
-                TextRenderer.DrawText(g, n.Label, small, r, f.Late ? Faint : Text2, flags);
-                r = Rectangle.FromLTRB(r.Left + label, r.Top, r.Right, r.Bottom);
+                TextRenderer.DrawText(g, label, small, r, f.Late ? Faint : Text2, flags);
+                r = Rectangle.FromLTRB(r.Left + wide(label) + S(2), r.Top, r.Right, r.Bottom);
             }
             Font fits = TextRenderer.MeasureText(g, n.Value, big, r.Size, flags).Width <= r.Width ? big : small;
-            TextRenderer.DrawText(g, n.Value, fits, r, f.Late ? Faint : n.Level == "bad" ? Alarm : n.Level == "warn" ? Slow : Text1, flags | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, n.Value, fits, r, f.Late ? Faint : n.Level == "bad" || n.Level == "down" ? Alarm : n.Level == "warn" ? Slow : n.Level == "up" ? Good : Text1, flags | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
         }
 
         // The name of a slot, with a switch for the whole of it.

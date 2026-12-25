@@ -15,7 +15,7 @@ namespace WindowDock
         public string Label { get; set; }    // a few letters, which also tell it from the app's other numbers
         public string Name { get; set; }
         public string Value { get; set; }
-        public string Level { get; set; }    // ok, warn or bad
+        public string Level { get; set; }    // ok, warn or bad, or up or down for prices
         public string Detail { get; set; }
     }
 
@@ -156,7 +156,8 @@ namespace WindowDock
             g.To = now - past[past.Count - 1].At > late ? now : past[past.Count - 1].At;   // an app that has stopped leaves a gap
 
             Reading least = all.OrderBy(r => r.Value).First(), most = all.OrderByDescending(r => r.Value).First();
-            if (last.Unit == "%" && least.Value >= 0 && most.Value <= 100) g.High = 100;
+            bool change = all.Any(r => "+-\u2212".IndexOf(r.Text[0]) >= 0);   // "+1.2%" is no share of a whole
+            if (last.Unit == "%" && !change && most.Value <= 100) g.High = 100;
             else if (last.Unit.StartsWith("\u00b0"))   // a temperature never gets near zero
             {
                 g.Low = Math.Floor(least.Value / 10) * 10;

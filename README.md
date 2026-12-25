@@ -73,7 +73,7 @@ The dock measures nothing itself. It shows what each program keeps in a small fi
 | `pid` | The process that the app's windows belong to, so the red dot goes on its button |
 | `profile` | Instead of `pid`, for an app that is a browser window: its `--user-data-dir` folder |
 | `open` | Full path of a program or shortcut that brings up the app's window. A click on a number or an alert runs it, or goes to the docked window if there is no `open`. With `profile` it runs only when that window isn't open |
-| `numbers` | `label` has room for 4 characters and `value` for 9. `name` and `detail` show when you point at it. `level` is "ok", "warn" (yellow) or "bad" (red) |
+| `numbers` | `label` has room for 4 characters and `value` for 9. `name` and `detail` show when you point at it. `level` is "ok", "warn" (yellow) or "bad" (red), or for prices "up" (green) or "down" (red) |
 | `alerts` | What the user hasn't dealt with yet, newest first. An alert keeps the same `id` for as long as it lasts |
 
 All fields are optional. A program that writes such a file should:
