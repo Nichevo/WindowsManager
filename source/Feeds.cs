@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -26,6 +27,84 @@ namespace WindowDock
         public string Detail { get; set; }
     }
 
+    // Something the user still has to do, from an app that keeps such a list.
+    public class ToDo
+    {
+        public string Id { get; set; }
+        public string Title { get; set; }
+        public string Due { get; set; }      // "2026-03-04" or "2026-03-04T15:00", in local time
+        public bool Star { get; set; }
+        public string Note { get; set; }
+
+        [ScriptIgnore] public DateTime? At;   // when it is due
+        [ScriptIgnore] public bool AllDay;    // on that day, at no time in particular
+
+        public bool IsLate(DateTime now) { return At != null && (AllDay ? At < now.Date : At < now); }
+
+        // When it is due, in as few words as possible.
+        public string When(DateTime now)
+        {
+            if (At == null) return "";
+            DateTime at = At.Value;
+            int days = (at.Date - now.Date).Days;
+            string time = AllDay ? "" : " " + at.ToShortTimeString(), date = at.ToString(at.Year == now.Year ? "d MMM" : "d MMM yyyy");
+            return days == 0 ? "Today" + time
+                : days == 1 ? "Tomorrow" + time
+                : days == -1 ? "Yesterday"
+                : days < 0 ? "Since " + (days > -7 ? at.ToString("dddd") : date)
+                : days < 7 ? at.ToString("ddd") + time : date;
+        }
+    }
+
+    // Something an app made to be shown when the user points at its button, instead of its whole
+    // window. It has any of these: lines of text, a graph, a picture, and a part of the window.
+    public class View
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public List<Row> Rows { get; set; }
+        public Curve Graph { get; set; }
+        public string Picture { get; set; }   // a png beside the app's file
+        public double[] Part { get; set; }    // left, top, width and height, as shares of the inside of the window
+
+        // That part, for a window that is this big inside.
+        public Rectangle Cut(Size all) { return Part == null ? Rectangle.Empty : new Rectangle((int)(all.Width * Part[0]), (int)(all.Height * Part[1]), (int)(all.Width * Part[2]), (int)(all.Height * Part[3])); }
+
+        public class Row
+        {
+            public string Label { get; set; }
+            public string Value { get; set; }
+            public string Level { get; set; }
+            public double? Share { get; set; }   // 0 to 1, drawn as a bar
+            public List<double?> Values { get; set; }   // drawn as a small line before the value, oldest first
+        }
+
+        public class Curve
+        {
+            public List<double?> Values { get; set; }   // oldest first, with nothing for a gap
+            public string From { get; set; }            // what to write under each end
+            public string To { get; set; }
+
+            // As if there was one value a second.
+            public Graph Draw()
+            {
+                var start = new DateTime(2000, 1, 1);
+                List<Reading> all = Values.Select((v, n) => new { v, n }).Where(x => x.v != null).Select(x => new Reading(start.AddSeconds(x.n), x.v.Value)).ToList();
+                double least = all.Min(r => r.Value), most = all.Max(r => r.Value), span = most - least;
+                var g = new Graph { From = start, To = start.AddSeconds(Values.Count - 1), Range = From, Extremes = To, Middle = Math.Round(least, 2).ToString("#,0.##") + " to " + Math.Round(most, 2).ToString("#,0.##") };
+                // Changes that are small next to the values themselves would hardly show above zero.
+                bool small = least > 0 && span < most / 2 || most < 0 && span < -least / 2;
+                g.Low = small ? least - span / 8 : Math.Min(0, least);
+                g.High = small ? most + span / 8 : Math.Max(0, most);
+                if (g.High <= g.Low) { g.Low -= small ? Math.Abs(least) / 10 : 0; g.High += small ? Math.Abs(least) / 10 : 1; }
+                foreach (Reading r in all)
+                    if (g.Lines.Count > 0 && r.At - g.Lines[g.Lines.Count - 1].Last().At <= TimeSpan.FromSeconds(1)) g.Lines[g.Lines.Count - 1] = g.Lines[g.Lines.Count - 1].Concat(new[] { r }).ToArray();
+                    else g.Lines.Add(new[] { r });
+                return g;
+            }
+        }
+    }
+
     // What one app shares with the dock. The properties are what its file holds.
     public class Feed
     {
@@ -35,6 +114,11 @@ namespace WindowDock
         public string Open { get; set; }       // a program or shortcut that brings up its window
         public List<Figure> Numbers { get; set; }
         public List<AppAlert> Alerts { get; set; }
+        public List<ToDo> Tasks { get; set; }  // null for an app that has nothing to do with tasks
+        public int More { get; set; }          // how many other tasks it has
+        public string OpenTask { get; set; }   // what "open" is started with to show a task, or to tick it off, with {id} in it
+        public string DoneTask { get; set; }
+        public List<View> Views { get; set; }
 
         [ScriptIgnore] public string Key;      // the name of its file
         [ScriptIgnore] public DateTime Written;
@@ -80,8 +164,70 @@ namespace WindowDock
                 if (a.Id == "") a.Id = Line(a.Title + " " + a.Detail, 100);
             }
             f.Alerts = f.Alerts.Where(a => a.Title != "").ToList();
+            if (f.Tasks != null)
+            {
+                f.Tasks = f.Tasks.Where(t => t != null).Take(20).ToList();
+                foreach (ToDo t in f.Tasks)
+                {
+                    t.Id = Line(t.Id, 100);
+                    t.Title = Line(t.Title, 200);
+                    t.Note = Line(t.Note, 100);
+                    DateTime at;
+                    if (DateTime.TryParse(t.Due, CultureInfo.InvariantCulture, DateTimeStyles.None, out at)) t.At = at;
+                    t.AllDay = (t.Due ?? "").Trim().Length <= 10;
+                }
+                f.Tasks = f.Tasks.Where(t => t.Title != "").ToList();
+            }
+            f.Views = (f.Views ?? new List<View>()).Where(v => v != null).ToList();
+            foreach (View v in f.Views) Trim(v);
+            f.Views = f.Views.Where(v => v.Id != "").GroupBy(v => v.Id).Select(g => g.First()).Take(8).ToList();
+            f.More = Math.Max(0, f.More);
+            f.OpenTask = Link(f.OpenTask);
+            f.DoneTask = Link(f.DoneTask);
             return f;
         }
+
+        static void Trim(View v)
+        {
+            v.Id = Line(v.Id, 60);
+            v.Name = Line(v.Name, 40);
+            if (v.Name == "") v.Name = v.Id;
+            v.Rows = (v.Rows ?? new List<View.Row>()).Where(r => r != null).Take(14).ToList();
+            foreach (View.Row r in v.Rows)
+            {
+                r.Label = Line(r.Label, 80);
+                r.Value = Line(r.Value, 30);
+                r.Level = Line(r.Level, 8).ToLowerInvariant();
+                r.Values = Usable(r.Values);
+                if (r.Share != null) r.Share = r.Share > 0 ? Math.Min(1, r.Share.Value) : 0;
+            }
+            if (v.Graph != null)
+            {
+                v.Graph.Values = Usable(v.Graph.Values);
+                v.Graph.From = Line(v.Graph.From, 20);
+                v.Graph.To = Line(v.Graph.To, 20);
+                if (v.Graph.Values == null) v.Graph = null;
+            }
+            v.Picture = Regex.IsMatch(v.Picture ?? "", @"^[^\\/:*?""<>|]+\.png$", RegexOptions.IgnoreCase) ? v.Picture : "";
+            if (v.Part == null) return;
+            double[] p = v.Part.Select(x => x > 0 ? Math.Min(1, x) : 0).ToArray();
+            if (p.Length == 4) { p[2] = Math.Min(p[2], 1 - p[0]); p[3] = Math.Min(p[3], 1 - p[1]); }
+            v.Part = p.Length == 4 && p[2] >= 0.01 && p[3] >= 0.01 ? p : null;
+        }
+
+        // Null when there is nothing to draw.
+        static List<double?> Usable(List<double?> all)
+        {
+            if (all == null) return null;
+            all = all.Skip(all.Count - 200).Select(x => x > -1e15 && x < 1e15 ? x : null).ToList();
+            return all.Count(x => x != null) < 2 ? null : all;
+        }
+
+        // Something like taskapp://open?id={id}. Anything else could mean more to a program than meant.
+        static string Link(string s) { return Regex.IsMatch(s ?? "", @"^[a-z][a-z0-9+.-]*:[^\s""\\]*\{id\}[^\s""\\]*$", RegexOptions.IgnoreCase) ? s : ""; }
+
+        // What to start the app with to show a task, or to tick it off.
+        public string LinkTo(ToDo t, bool done) { return (done ? DoneTask : OpenTask).Replace("{id}", Uri.EscapeDataString(t.Id)); }
 
         static string Line(string s, int most)
         {
@@ -114,6 +260,8 @@ namespace WindowDock
             Value = Amount(text, out Unit);
         }
 
+        public Reading(DateTime at, double value) { At = at; Value = value; Text = Unit = ""; }
+
         // "1.1 MB/s" is 1153434 "B/s", so that KB and MB go together. A time or a version is no amount.
         public static double Amount(string text, out string unit)
         {
@@ -133,7 +281,7 @@ namespace WindowDock
         public List<Reading[]> Lines = new List<Reading[]>();   // broken where nothing came in
         public DateTime From, To;
         public double Low, High;
-        public string Range, Extremes;
+        public string Range, Extremes, Middle = "";
 
         // Null when there is nothing to draw yet.
         public static Graph Of(IList<Reading> past, DateTime now, TimeSpan late)
@@ -179,16 +327,17 @@ namespace WindowDock
     // Reads those files. Each app keeps its own up to date, all in one folder.
     public class Feeds
     {
-        static readonly TimeSpan Late = TimeSpan.FromSeconds(30), Gone = TimeSpan.FromMinutes(5), Kept = TimeSpan.FromHours(1);
-        readonly string folder;
+        static readonly TimeSpan Late = TimeSpan.FromSeconds(30), Gone = TimeSpan.FromMinutes(5), Kept = TimeSpan.FromHours(1), TasksKept = TimeSpan.FromDays(7);
+        public readonly string Folder;
         readonly Dictionary<string, List<Reading>> past = new Dictionary<string, List<Reading>>();   // by "app/label"
+        readonly Dictionary<string, DateTime> leftBehind = new Dictionary<string, DateTime>();   // old files without tasks, and when they were written
 
         public List<Feed> All = new List<Feed>();              // by name
         public List<string> Unreadable = new List<string>();   // files that make no sense
 
         public Feeds(string folder)
         {
-            this.folder = folder;
+            Folder = folder;
             try { Directory.CreateDirectory(folder); }
             catch (Exception) { }   // then no app can send anything, but the rest of the dock works
         }
@@ -203,7 +352,9 @@ namespace WindowDock
             {
                 string key = Path.GetFileNameWithoutExtension(file.Name).ToLowerInvariant();
                 DateTime written = file.LastWriteTimeUtc;
-                if (now - written > Gone) continue;   // the app stopped without removing its file
+                bool gone = now - written > Gone;   // the app stopped without removing its file
+                DateTime known;
+                if (now - written > TasksKept || gone && leftBehind.TryGetValue(key, out known) && known == written) continue;
                 Feed f = All.FirstOrDefault(x => x.Key == key);
                 if (f == null || f.Written != written)
                     try
@@ -212,6 +363,7 @@ namespace WindowDock
                         f.Key = key;
                         f.Written = written;
                         if (f.App == "") f.App = key;
+                        foreach (View v in f.Views.Where(v => !v.Picture.StartsWith(key, StringComparison.OrdinalIgnoreCase))) v.Picture = "";   // another app's
                         Keep(f);
                         changed = true;
                     }
@@ -219,6 +371,16 @@ namespace WindowDock
                     catch (UnauthorizedAccessException) { }
                     catch (Exception) { bad.Add(file.Name); }
                 if (f == null) continue;
+                if (gone)
+                {
+                    // Its numbers and alerts mean nothing now, but the tasks still have to be done.
+                    if (f.Tasks == null) { leftBehind[key] = written; continue; }
+                    changed |= f.Pid != 0 || f.Numbers.Count + f.Alerts.Count + f.Views.Count > 0;
+                    f.Pid = 0;
+                    f.Numbers.Clear();
+                    f.Alerts.Clear();
+                    f.Views.Clear();
+                }
                 bool late = now - f.Written > Late;
                 changed |= late != f.Late;
                 f.Late = late;
@@ -251,7 +413,7 @@ namespace WindowDock
 
         FileInfo[] Files()
         {
-            try { return new DirectoryInfo(folder).GetFiles("*.json"); }
+            try { return new DirectoryInfo(Folder).GetFiles("*.json"); }
             catch (Exception) { return new FileInfo[0]; }
         }
 

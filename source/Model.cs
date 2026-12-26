@@ -32,10 +32,17 @@ namespace WindowDock
         public int OwnHeight { get; set; }    // height a popup chose for itself; 0 for ordinary windows
         public bool Named { get; set; }       // the user chose the name, so it doesn't follow the title
         public bool OffTaskbar { get; set; }  // no button on Windows' own taskbar
-        public bool Away { get; set; }        // in Hold and out of sight
+        public bool AltTab { get; set; }      // but still in Alt+Tab, which it otherwise leaves with that button
+        public bool Away { get; set; }        // out of sight, for a window in Hold and the dock's own
         public string Command { get; set; }   // a code for what a terminal was started with, see Matching.Print
+        public string View { get; set; }      // which of its app's own views shows when the user points at it; none for the live window
+        public bool Tasks { get; set; }       // the dock's own window with the tasks that other apps send
+
+        public string Card { get; set; }      // the dock's own window with one view of an app, as "app/id"
 
         public Item() { Share = 1; }
+
+        [ScriptIgnore] public bool IsOwn { get { return Tasks || Card != null; } }   // made by the dock itself
 
         [ScriptIgnore] public IntPtr Hwnd;
         [ScriptIgnore] public uint Pid;
@@ -60,6 +67,8 @@ namespace WindowDock
         [ScriptIgnore] public bool Hung;
         [ScriptIgnore] public Feed Teller;        // what its app sends the dock, while there is a new alert in it
         [ScriptIgnore] public bool TabGone;       // the dock took its button off Windows' taskbar
+        [ScriptIgnore] public bool Owned;         // or gave it a hidden owner, which does the same but leaves it in Alt+Tab
+        [ScriptIgnore] public bool TabShown;      // the window could be seen the last time the dock looked
         [ScriptIgnore] public int TabTries;       // how many more times to ask for that
 
         [ScriptIgnore] public bool Running { get { return Hwnd != IntPtr.Zero; } }
@@ -89,11 +98,14 @@ namespace WindowDock
         public bool BarOnTop { get; set; }
         public string Monitor { get; set; }
         public bool OffTaskbar { get; set; }      // for windows added from now on
+        public bool AltTab { get; set; }
         public bool HoldTerminals { get; set; }   // a terminal goes to Hold when it is minimised
         public bool ShowClosed { get; set; }      // buttons for apps that are not open
         public bool Previews { get; set; }
+        public bool ShowTasks { get; set; }       // a window with the tasks that other apps send
         public List<string> HiddenNumbers { get; set; }   // from other apps, as "app/label"
         public List<string> SeenAlerts { get; set; }      // from other apps, as "app/id", newest first
+        public Dictionary<string, string> Views { get; set; }   // the view chosen for an app without a button
 
         public Settings()
         {
@@ -102,11 +114,12 @@ namespace WindowDock
             HeldBefore = new List<Item>();
             HiddenNumbers = new List<string>();
             SeenAlerts = new List<string>();
+            Views = new Dictionary<string, string>();
             SideFraction = 0.22;
             TopFraction = 0.3;
             Split = 0.5;
             BigShare = 0.65;
-            HoldTerminals = Previews = true;
+            HoldTerminals = Previews = ShowTasks = true;
         }
 
         public static Settings Load(string path)
@@ -120,6 +133,7 @@ namespace WindowDock
                 if (s.HeldBefore == null) s.HeldBefore = new List<Item>();
                 if (s.HiddenNumbers == null) s.HiddenNumbers = new List<string>();
                 if (s.SeenAlerts == null) s.SeenAlerts = new List<string>();
+                if (s.Views == null) s.Views = new Dictionary<string, string>();
                 s.SideFraction = Layout.Clamp(s.SideFraction, 0.08, 0.6);
                 s.BigShare = Layout.Clamp(s.BigShare, 0.55, 0.85);
                 foreach (Item i in s.Items) i.Share = Layout.Clamp(i.Share, 0.1, 10);

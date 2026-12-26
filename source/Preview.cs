@@ -22,13 +22,14 @@ namespace WindowDock
 
     // Appears beside the button under the mouse: the app's name, what it is doing, its
     // alerts, and a live picture of its window or the text that is now in a terminal.
-    // Beside a number it shows what that is made up of and what it has been.
+    // Beside a number it shows what that is made up of and what it has been. An app can
+    // also send views of its own to show there, see View.
     class Preview : Form
     {
         const int Lines = 18;
         const TextFormatFlags Wrapped = TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak;
-        static readonly Color Back = Color.FromArgb(40, 43, 49), Edge = Color.FromArgb(90, 96, 108), Paper = Color.FromArgb(18, 19, 22),
-            Text1 = Color.FromArgb(230, 232, 236), Text2 = Color.FromArgb(170, 175, 184), Line = Color.FromArgb(86, 156, 255);
+        public static readonly Color Back = Color.FromArgb(40, 43, 49), Paper = Color.FromArgb(18, 19, 22), Quiet = Color.FromArgb(170, 175, 184), Line = Color.FromArgb(86, 156, 255);
+        static readonly Color Edge = Color.FromArgb(90, 96, 108);
 
         IntPtr picture, source;   // and the window it is of
         Rectangle inside;         // where the picture or the text goes
@@ -37,6 +38,8 @@ namespace WindowDock
         string[] text;
         Graph graph;
         Rectangle plot;
+        readonly CardArt art = new CardArt(false);   // what an app sent to show here
+        string choice = "", others = "";
         float scale = 1;
 
         public Preview()
@@ -68,10 +71,17 @@ namespace WindowDock
 
         // of is the window to picture, or zero for none. words, when given, are shown
         // instead. The preview goes beside the button, on the side away from the bar.
-        public void Display(string title, string doing, IList<Note> about, IntPtr of, string[] words, Rectangle button, Rectangle bar, Rectangle screen, float zoom, Graph past = null)
+        // A view takes the place of the picture of the whole window. chosen and more, at
+        // the bottom, are the name of what is shown and how to get to something else.
+        public void Display(string title, string doing, IList<Note> about, IntPtr of, string[] words, Rectangle button, Rectangle bar, Rectangle screen, float zoom, Graph past = null, View view = null, string folder = "", string chosen = "", string more = "")
         {
             scale = zoom;
             graph = past;
+            choice = chosen;
+            others = more;
+            if (view != null) words = null;
+            if (view != null && (view.Part == null || of != IntPtr.Zero && (!Native.IsWindowVisible(of) || Native.IsIconic(of)))) of = IntPtr.Zero;
+            art.Take(view, folder, of != IntPtr.Zero, zoom);
             name = title;
             state = doing;
             notes = about;
@@ -84,6 +94,12 @@ namespace WindowDock
                 source = of;
             }
             Size size = Native.PictureSize(picture);
+            Rectangle? part = null;
+            if (view != null && of != IntPtr.Zero)
+            {
+                part = view.Cut(Native.InsideOf(of));
+                size = part.Value.Size;
+            }
 
             int pad = S(8), head = S(38);
             Size area = Size.Empty;
@@ -100,6 +116,8 @@ namespace WindowDock
                 int widest = notes.Select(n => TextRenderer.MeasureText(n.Text, plain, Size.Empty, TextFormatFlags.NoPrefix).Width)
                     .Concat(new[] { TextRenderer.MeasureText(name, bold).Width, TextRenderer.MeasureText(state, plain).Width }).Max();
                 width = Math.Max(width, Math.Min(S(380), widest));
+                if (choice != "") width = Math.Max(width, Math.Min(S(380), TextRenderer.MeasureText(choice + others, plain).Width + S(12)));
+                if (view != null) width = Math.Max(width, Math.Max(S(240), art.Natural(S(380))));
                 if (graph != null)
                 {
                     width = Math.Max(Math.Max(width, S(280)), Math.Min(S(380), TextRenderer.MeasureText(graph.Range + graph.Extremes, plain).Width + S(12)));
@@ -112,8 +130,10 @@ namespace WindowDock
                     down = n.Bounds.Bottom + S(2);
                 }
                 if (notes.Count > 0) down += S(4);
+                if (view != null) down = art.Place(pad, down, width);
             }
-            var box = new Size(width + 2 * pad, down + area.Height + (area.Height > 0 ? pad : 0));
+            int foot = choice == "" ? 0 : S(18);
+            var box = new Size(width + 2 * pad, down + area.Height + (area.Height > 0 ? pad : 0) + foot);
             inside = new Rectangle((box.Width - area.Width) / 2, down, area.Width, area.Height);
 
             bool top = bar.Width > bar.Height;
@@ -122,7 +142,7 @@ namespace WindowDock
             x = Math.Max(screen.Left + S(4), Math.Min(x, screen.Right - box.Width - S(4)));
             y = Math.Max(screen.Top + S(4), Math.Min(y, screen.Bottom - box.Height - S(4)));
             Native.SetWindowPos(Handle, Native.TOPMOST, x, y, box.Width, box.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
-            if (picture != IntPtr.Zero) Native.PlacePicture(picture, inside);   // drawn by Windows from here on
+            if (picture != IntPtr.Zero) Native.PlacePicture(picture, inside, part);   // drawn by Windows from here on
             Open = true;
             Invalidate();
         }
@@ -143,53 +163,27 @@ namespace WindowDock
             Graphics g = e.Graphics;
             using (var pen = new Pen(Edge)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             int pad = S(8), wide = Width - 2 * pad;
-            using (Font bold = Face(12, FontStyle.Bold)) TextRenderer.DrawText(g, name, bold, new Rectangle(pad, pad - S(2), wide, S(18)), Text1, flags);
+            using (Font bold = Face(12, FontStyle.Bold)) TextRenderer.DrawText(g, name, bold, new Rectangle(pad, pad - S(2), wide, S(18)), Strip.Text1, flags);
             using (Font plain = Face(11, FontStyle.Regular))
             {
-                TextRenderer.DrawText(g, state, plain, new Rectangle(pad, pad + S(16), wide, S(16)), Text2, flags);
-                foreach (Note n in notes) TextRenderer.DrawText(g, n.Text, plain, n.Bounds, n.Quiet ? Text2 : Text1, Wrapped);
-                if (graph != null)
+                TextRenderer.DrawText(g, state, plain, new Rectangle(pad, pad + S(16), wide, S(16)), Quiet, flags);
+                foreach (Note n in notes) TextRenderer.DrawText(g, n.Text, plain, n.Bounds, n.Quiet ? Quiet : Strip.Text1, Wrapped);
+                if (graph != null) CardArt.DrawGraph(g, graph, plot, plain, scale);
+                art.Draw(g);
+                if (choice != "")
                 {
-                    DrawGraph(g);
-                    var under = new Rectangle(pad, plot.Bottom + S(2), wide, S(16));
-                    TextRenderer.DrawText(g, graph.Range, plain, under, Text2, flags);
-                    TextRenderer.DrawText(g, graph.Extremes, plain, under, Text2, flags | TextFormatFlags.Right);
+                    var last = new Rectangle(pad, Height - S(22), wide, S(16));
+                    TextRenderer.DrawText(g, others, plain, last, Quiet, flags | TextFormatFlags.Right);
+                    last.Width -= TextRenderer.MeasureText(others, plain).Width;
+                    TextRenderer.DrawText(g, choice, plain, last, Line, flags);
                 }
             }
             if (text == null) return;
             using (var b = new SolidBrush(Paper)) g.FillRectangle(b, inside);
             using (var f = new Font("Consolas", S(11), GraphicsUnit.Pixel))
                 for (int n = 0; n < text.Length && n < Lines; n++)
-                    TextRenderer.DrawText(g, text[n], f, new Rectangle(inside.Left + S(4), inside.Top + S(4) + n * S(13), inside.Width - S(8), S(13)), Text1,
+                    TextRenderer.DrawText(g, text[n], f, new Rectangle(inside.Left + S(4), inside.Top + S(4) + n * S(13), inside.Width - S(8), S(13)), Strip.Text1,
                         TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-        }
-
-        // The newest value is on the right, with a dot.
-        void DrawGraph(Graphics g)
-        {
-            using (var b = new SolidBrush(Paper)) g.FillRectangle(b, plot);
-            RectangleF r = RectangleF.FromLTRB(plot.Left + S(3), plot.Top + S(4), plot.Right - S(5), plot.Bottom - S(3));
-            double seconds = Math.Max(1, (graph.To - graph.From).TotalSeconds), span = graph.High - graph.Low;
-            Func<double, float> height = v => (float)(r.Bottom - (v - graph.Low) / span * r.Height);
-            float floor = height(Math.Max(graph.Low, 0));
-            using (var pen = new Pen(Back)) { g.DrawLine(pen, r.Left, r.Top + r.Height / 2, r.Right, r.Top + r.Height / 2); g.DrawLine(pen, r.Left, floor, r.Right, floor); }
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var wash = new SolidBrush(Color.FromArgb(40, Line)))
-            using (var pen = new Pen(Line, S(3) / 2f) { LineJoin = LineJoin.Round })
-            using (var dot = new SolidBrush(Line))
-                foreach (Reading[] part in graph.Lines)
-                {
-                    PointF[] at = part.Select(p => new PointF((float)(r.Left + (p.At - graph.From).TotalSeconds / seconds * r.Width), height(p.Value))).ToArray();
-                    PointF last = at[at.Length - 1];
-                    if (at.Length > 1)
-                    {
-                        g.FillPolygon(wash, at.Concat(new[] { new PointF(last.X, floor), new PointF(at[0].X, floor) }).ToArray());
-                        g.DrawLines(pen, at);
-                    }
-                    float size = part == graph.Lines[graph.Lines.Count - 1] ? S(5) : at.Length == 1 ? S(2) : 0;
-                    if (size > 0) g.FillEllipse(dot, last.X - size / 2, last.Y - size / 2, size, size);
-                }
-            g.SmoothingMode = SmoothingMode.None;
         }
 
         // ---- the text in a terminal ----

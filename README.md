@@ -45,7 +45,7 @@ A red dot appears beside the name when the program stops or starts waiting for y
 ## Alerts and previews
 
 - A red dot on a button means the app wants your attention: it flashed its window, the number in its title went up, as in "(3) Chat", or it sent the dock an alert (see the next section). Click the button to go to that window.
-- Point at a button to see a live picture of its window. For a terminal in Hold you see the last lines of its text.
+- Point at a button to see a live picture of its window. For a terminal in Hold you see the last lines of its text. An app can also send views of its own to show there (see "Views from other apps").
 
 ## Numbers and alerts from other apps
 
@@ -80,12 +80,75 @@ All fields are optional. A program that writes such a file should:
 
 - Write it again every few seconds, even if nothing changed. The numbers turn grey after 30 seconds without an update, and go after 5 minutes.
 - Write to a temporary file and rename that, so the dock never reads half a file.
-- Delete the file when it closes.
+- Delete the file when it closes, unless it has tasks (see the next section).
 - Leave out passwords and other secrets, as other programs can read the file too.
+
+## Tasks from other apps
+
+A to-do app can put its most important tasks in the same file. The dock then opens a small Tasks window in the side panel, which you can move, hide and order like any other. Click a task to open it in its app, or click the ring in front of it to tick it off there. To do without the window, right-click its button and choose "Remove from dock". The menu brings it back.
+
+```json
+{
+  "app": "Some to-do app",
+  "pid": 12345,
+  "open": "C:\\path\\to\\app.exe",
+  "openTask": "todoapp://open?id={id}",
+  "doneTask": "todoapp://done?id={id}",
+  "tasks": [
+    {"id": "7", "title": "Water the plants", "due": "2026-03-04T15:00", "star": true, "note": "Home"}
+  ],
+  "more": 14
+}
+```
+
+| Field | Means |
+| --- | --- |
+| `tasks` | At most 20, in the order to show them. `due` is a date, or a date and time without a time zone. `star` and `note` are optional |
+| `more` | How many other open tasks the app has |
+| `openTask` | What the dock starts `open` with when you click a task. `{id}` becomes the id of the task |
+| `doneTask` | The same for ticking it off. Without it there are no rings |
+
+Tasks stay on the dock for a week when the app has closed, with the time the list is from. So such an app writes the file again once a minute while it runs, and doesn't delete it when it closes. `open` should not start a second copy of the app, but pass the link on to the one that is running.
+
+## Views from other apps
+
+A live picture of a whole window is often too small to read. So an app can send views that are made for the dock: a few lines of text, bars, a graph or a picture. Point at the app's button and turn the mouse wheel to go through them. The dock remembers which one you left it on. To keep one in sight, right-click the button, choose "Keep in the side panel" and pick it. The dock opens a small window for it, which you can move, hide and order like any other.
+
+```json
+{
+  "app": "Some app",
+  "pid": 12345,
+  "views": [
+    {
+      "id": "rooms",
+      "name": "Rooms, last 24 hours",
+      "rows": [
+        {"label": "Kitchen", "value": "21.4°C", "values": [20.9, 20.6, 20.8, 21.4]},
+        {"label": "Fridge", "value": "9.2°C", "level": "bad"},
+        {"label": "Heating", "value": "1.8 kW", "share": 0.72}
+      ],
+      "graph": {"values": [0.4, 0.5, null, 1.9, 2.5], "from": "yesterday", "to": "now"}
+    },
+    {"id": "plan", "name": "Floor plan", "picture": "someapp-plan.png"},
+    {"id": "queue", "name": "The queue", "part": [0, 0.2, 0.5, 0.6]}
+  ]
+}
+```
+
+At most 8 views. Each has an `id` that never changes, a `name`, and one or more of these:
+
+| Field | Means |
+| --- | --- |
+| `rows` | At most 14 lines with a `label` and a `value`, and `level` as for numbers. `share`, from 0 to 1, draws a bar. `values` draws a small line graph |
+| `graph` | Up to 200 `values`, oldest first, with `null` for a gap. `from` and `to` are written under its ends |
+| `picture` | A PNG in the same folder, with a name that starts with the name of the app's file. Beside a button it is shown at half its size |
+| `part` | A part of the app's own window, shown live: left, top, width and height, each as a share of the inside of the window. It works only while the window is open |
+
+An app without a window can send views too. They show when you point at its name on the bar.
 
 ## Less clutter
 
-- Right-click a button and choose "Keep off Windows' taskbar" to take that window's button off the taskbar, or use the menu to do it for every docked window. Alt+Tab still finds the window. An icon that is pinned to the taskbar stays there until you unpin it.
+- Right-click a button and choose "Taskbar and Alt+Tab" to say where Windows itself lists that window: in both, in Alt+Tab only, or in neither. The menu does the same for every docked window. An icon that is pinned to the taskbar stays there until you unpin it.
 - Apps that aren't open are tucked away. Click "2 not open" near the end of the bar to show or hide them.
 
 ## Keyboard shortcuts

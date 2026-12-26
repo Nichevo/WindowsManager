@@ -4,6 +4,8 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Windows.Forms;
 
 namespace WindowDock
 {
@@ -95,7 +97,9 @@ namespace WindowDock
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flag);
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr h, int index, IntPtr value);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
         [DllImport("user32.dll", EntryPoint = "GetWindowLong")] static extern int GetWindowLong32(IntPtr h, int i);
@@ -135,7 +139,7 @@ namespace WindowDock
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "ReadConsoleOutputCharacterW")] static extern bool ReadConsoleOutputCharacter(IntPtr h, [Out] char[] to, uint n, uint at, out uint read);
 
         public const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4, SW_SHOW = 5, SW_MINIMIZE = 6, SW_SHOWMINNOACTIVE = 7, SW_SHOWNA = 8, SW_RESTORE = 9;
-        public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
+        public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40, SWP_NOOWNERZORDER = 0x200;
         public static readonly IntPtr TOPMOST = new IntPtr(-1), NOTOPMOST = new IntPtr(-2);
 
         const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
@@ -174,12 +178,76 @@ namespace WindowDock
         public static bool HasTab(IntPtr h)
         {
             int e = Ex(h);
-            return (e & WS_EX_APPWINDOW) != 0 || (e & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0 && GetWindow(h, 4) == IntPtr.Zero;
+            return (e & WS_EX_APPWINDOW) != 0 || (e & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0 && (GetWindow(h, 4) == IntPtr.Zero || HasOwner(h));
         }
 
         static ITaskbarList taskbar;
 
-        // Adds or removes that button. The window itself, and Alt+Tab, stay as they are.
+        // A hidden window for another one to belong to. Windows gives those no button, but leaves them
+        // in Alt+Tab. Two windows that belong together share their input, and wait for each other when
+        // one hangs. So each has an owner to itself, on a thread that does nothing else.
+        class Owner
+        {
+            public IntPtr Handle;
+            Form form;
+
+            public Owner()
+            {
+                var ready = new ManualResetEvent(false);
+                var t = new Thread(delegate()
+                {
+                    try { form = new Form(); Handle = form.Handle; }
+                    finally { ready.Set(); }
+                    Application.Run();
+                }) { IsBackground = true };
+                t.SetApartmentState(ApartmentState.STA);
+                t.Start();
+                ready.WaitOne();
+            }
+
+            public void End() { form.BeginInvoke(new Action(delegate { form.Dispose(); Application.ExitThread(); })); }
+        }
+
+        static readonly Dictionary<IntPtr, Owner> owners = new Dictionary<IntPtr, Owner>();
+
+        public static bool HasOwner(IntPtr h) { Owner o; return owners.TryGetValue(h, out o) && GetWindow(h, 4) == o.Handle; }
+
+        // Takes the button away without touching Alt+Tab. A window that asks for a button of its own
+        // accord gets it back when it is shown again, and loses it when it is given its owner anew.
+        // False if that can't be done, as for a window of an administrator, or one that has an owner.
+        public static bool GiveOwner(IntPtr h)
+        {
+            Owner o;
+            bool has = HasOwner(h);
+            if (has && (Ex(h) & WS_EX_APPWINDOW) == 0) return true;
+            if (!has && GetWindow(h, 4) != IntPtr.Zero) return false;
+            if (!owners.TryGetValue(h, out o)) owners[h] = o = new Owner();
+            if (has) SetWindowLongPtr(h, -8, IntPtr.Zero);
+            SetWindowPos(o.Handle, new IntPtr(1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);   // at the back, where it is in no one's way
+            SetWindowLongPtr(h, -8, o.Handle);
+            if (HasOwner(h)) return true;
+            TakeOwner(h);
+            return false;
+        }
+
+        public static void TakeOwner(IntPtr h)
+        {
+            Owner o;
+            if (!owners.TryGetValue(h, out o)) return;
+            if (HasOwner(h)) SetWindowLongPtr(h, -8, IntPtr.Zero);
+            if (HasOwner(h)) return;   // a window goes when its owner does
+            owners.Remove(h);
+            o.End();
+        }
+
+        // Minimised, a window with an owner is left as a small title bar above the taskbar. This puts
+        // it where Windows keeps the other ones.
+        public static void Tuck(IntPtr h)
+        {
+            if (HasOwner(h) && IsIconic(h) && OuterRect(h).Left > -20000) SetWindowPos(h, IntPtr.Zero, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
+
+        // Adds or removes that button. Without one the window isn't in Alt+Tab either.
         public static void SetTab(IntPtr h, bool on)
         {
             try
@@ -358,12 +426,21 @@ namespace WindowDock
             return t != IntPtr.Zero && DwmQueryThumbnailSourceSize(t, out size) == 0 ? size : Size.Empty;
         }
 
-        public static void PlacePicture(IntPtr t, Rectangle r)
+        // part is what to show of the inside of the window, in its own pixels; nothing for all of it.
+        public static void PlacePicture(IntPtr t, Rectangle r, Rectangle? part = null)
         {
             var p = new THUMBNAIL { dwFlags = 1 | 4 | 8, opacity = 255, fVisible = true };
+            if (part != null)
+            {
+                p.dwFlags |= 2 | 16;
+                p.fSourceClientAreaOnly = true;
+                p.rcSource = new RECT { Left = part.Value.Left, Top = part.Value.Top, Right = part.Value.Right, Bottom = part.Value.Bottom };
+            }
             p.rcDestination = new RECT { Left = r.Left, Top = r.Top, Right = r.Right, Bottom = r.Bottom };
             DwmUpdateThumbnailProperties(t, ref p);
         }
+
+        public static Size InsideOf(IntPtr h) { RECT r; return GetClientRect(h, out r) ? new Size(r.Right, r.Bottom) : Size.Empty; }
 
         public static void StopPicture(IntPtr t) { if (t != IntPtr.Zero) DwmUnregisterThumbnail(t); }
 

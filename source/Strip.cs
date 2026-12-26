@@ -66,7 +66,7 @@ namespace WindowDock
 
         class Gap { public int At; public Slot Slot; public Item Before; }
 
-        static readonly Color Back = Color.FromArgb(28, 30, 34), Text1 = Color.FromArgb(230, 232, 236),
+        public static readonly Color Back = Color.FromArgb(28, 30, 34), Text1 = Color.FromArgb(230, 232, 236),
             Text2 = Color.FromArgb(150, 155, 164), Hover = Color.FromArgb(52, 56, 64), Accent = Color.FromArgb(86, 156, 255),
             Good = Color.FromArgb(84, 200, 120), Slow = Color.FromArgb(240, 180, 60), Alarm = Color.FromArgb(240, 82, 72), Faint = Color.FromArgb(100, 105, 114);
 
@@ -88,6 +88,7 @@ namespace WindowDock
         readonly System.Windows.Forms.Timer hover = new System.Windows.Forms.Timer();   // until a preview opens, then for its text
         object spent;      // just clicked: no preview of it until the mouse has been elsewhere
         string[] words;    // in the terminal the mouse is on
+        int turned;        // how far the wheel has gone towards the next view
         Item reading;      // the terminal whose text is being fetched
         IntPtr hook;
         Hit hot;
@@ -147,7 +148,7 @@ namespace WindowDock
             Native.RegisterShellHookWindow(Handle);
             dock.Refresh();
             timer.Start();
-            if (dock.Settings.Items.Count == 0) BeginInvoke(new Action(Choose));
+            if (dock.Settings.Items.All(i => i.IsOwn)) BeginInvoke(new Action(Choose));
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -357,7 +358,43 @@ namespace WindowDock
             var notes = new List<Note>();
             if (hot == null || !Describe(hot, out title, out doing, notes)) { EndPreview(); return; }
             Graph past = hot.Number == null ? null : dock.Feeds.GraphOf(hot.Feed, hot.Number, DateTime.UtcNow);
-            preview.Display(title, doing, notes, hot.Item == null ? IntPtr.Zero : hot.Item.Hwnd, words, RectangleToScreen(hot.Bounds), Bounds, dock.Monitor.Bounds, scale, past);
+            Feed from = ViewsAt(hot);
+            View view = from == null ? null : dock.ViewOf(from, hot.Item);
+            IntPtr of = hot.Item == null ? IntPtr.Zero : hot.Item.Hwnd;
+            if (hot.Item != null && hot.Item.Card != null)   // the same as in its window
+            {
+                Feed sent;
+                view = dock.CardOf(hot.Item, out sent);
+                of = view == null || sent.Button == null ? IntPtr.Zero : sent.Button.Hwnd;
+            }
+            int others = from == null ? 0 : from.Views.Count - (hot.Item == null ? 1 : 0);
+            preview.Display(title, doing, notes, of, words, RectangleToScreen(hot.Bounds), Bounds, dock.Monitor.Bounds, scale, past, view, dock.Feeds.Folder,
+                from == null ? "" : (view == null ? "The whole window" : view.Name) + (from.Late ? ", from " + from.Written.ToLocalTime().ToShortTimeString() : ""), others < 1 ? "" : others == 1 ? "   Scroll for 1 more" : "   Scroll for " + others + " more");
+        }
+
+        // The app whose own views can show for this button, or for the name of an app without one.
+        Feed ViewsAt(Hit h)
+        {
+            Feed f = h.Item != null ? (h.Item.Running ? dock.Feeds.All.FirstOrDefault(x => x.Views.Count > 0 && x.IsFrom(h.Item)) : null)
+                : h.Feed != null && h.Number == null ? dock.Feeds.All.FirstOrDefault(x => x.Key == h.Feed) : null;
+            return f == null || f.Views.Count == 0 ? null : f;
+        }
+
+        // Turning the wheel over a button goes through what can show beside it.
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            Feed f = hot == null || !dock.Settings.Previews ? null : ViewsAt(hot);
+            turned = f == null || turned * e.Delta < 0 ? 0 : turned;
+            if (f == null) return;
+            turned += e.Delta;
+            if (Math.Abs(turned) < 120) return;   // a touchpad sends many small turns
+            dock.NextView(f, hot.Item, turned < 0 ? 1 : -1);
+            turned = 0;
+            spent = null;
+            words = null;
+            ShowPreview();
+            hover.Interval = 1000;
+            hover.Start();
         }
 
         // What to say about the button or number under the mouse. False when it has just gone.
@@ -385,8 +422,9 @@ namespace WindowDock
             else
             {
                 title = f.App;
-                doing = f.Unseen.Count > 0 ? "Wants your attention." + click : (click + " Right-click to choose its numbers.").Trim();
+                doing = f.Unseen.Count > 0 ? "Wants your attention." + click : (click + (f.Views.Count > 0 ? " Right-click to keep one of these in the side panel." : " Right-click to choose its numbers.")).Trim();
             }
+            if (i != null && i.Tasks && !i.Visible) notes.AddRange(dock.TaskLines().Select(t => new Note(t, false)));
             if (f == null) return true;
             foreach (AppAlert a in f.Unseen.Take(4))
             {
@@ -518,10 +556,47 @@ namespace WindowDock
             if (i.Slot != Slot.Hold && !WindowDock.Layout.IsPanel(i.Slot) && i.Visible) m.Items.Add(Entry("Fill the screen", () => dock.ToggleFull(i.Slot), dock.IsFull(i.Slot)));
             m.Items.Add(Entry("Move up", () => dock.MoveUp(i), false));
             m.Items.Add(new ToolStripSeparator());
+            Feed from = i.Running ? dock.Feeds.All.FirstOrDefault(f => f.Views.Count > 0 && f.IsFrom(i)) : null;
+            if (from != null)
+            {
+                View now = dock.ViewOf(from, i);
+                var views = new ToolStripMenuItem("When you point at it, show");
+                views.DropDownItems.Add(Entry("The whole window", () => dock.SetView(from, i, null), now == null));
+                foreach (View each in from.Views)
+                {
+                    View v = each;
+                    views.DropDownItems.Add(Entry(v.Name, () => dock.SetView(from, i, v), now == v));
+                }
+                m.Items.Add(views);
+                m.Items.Add(CardChoices(from));
+            }
             m.Items.Add(Entry("Rename...", () => Rename(i), false));
-            if (!i.IsHeldTerminal) m.Items.Add(Entry("Recognise by app only (title changes)", delegate { i.AnyTitle = !i.AnyTitle; dock.Save(); }, i.AnyTitle));
-            if (!i.Running || Native.HasTab(i.Hwnd)) m.Items.Add(Entry("Keep off Windows' taskbar", () => dock.SetOffTaskbar(i, !i.OffTaskbar), i.OffTaskbar));
+            if (!i.IsHeldTerminal && !i.IsOwn) m.Items.Add(Entry("Recognise by app only (title changes)", delegate { i.AnyTitle = !i.AnyTitle; dock.Save(); }, i.AnyTitle));
+            if (!i.IsOwn && (!i.Running || Native.HasTab(i.Hwnd))) m.Items.Add(TabChoices("Taskbar and Alt+Tab", i.OffTaskbar, i.AltTab, (off, altTab) => dock.SetOffTaskbar(i, off, altTab)));
             m.Items.Add(Entry("Remove from dock", () => dock.Remove(i), false));
+            return m;
+        }
+
+        // Where Windows itself lists a window.
+        ToolStripItem TabChoices(string text, bool off, bool altTab, Action<bool, bool> set)
+        {
+            var m = new ToolStripMenuItem(text);
+            m.DropDownItems.Add(Entry("In both", () => set(false, false), !off));
+            m.DropDownItems.Add(Entry("Alt+Tab only", () => set(true, true), off && altTab));
+            m.DropDownItems.Add(Entry("In neither", () => set(true, false), off && !altTab));
+            return m;
+        }
+
+        // Views of an app that stay open in the side panel.
+        ToolStripItem CardChoices(Feed f)
+        {
+            var m = new ToolStripMenuItem("Keep in the side panel");
+            foreach (View each in f.Views)
+            {
+                View v = each;
+                bool on = dock.HasCard(f, v);
+                m.DropDownItems.Add(Entry(v.Name, () => dock.SetCard(f, v, !on), on));
+            }
             return m;
         }
 
@@ -580,7 +655,7 @@ namespace WindowDock
         void ShowNumbersMenu()
         {
             var m = new ContextMenuStrip();
-            foreach (Feed each in dock.Feeds.All.Where(f => f.Numbers.Count > 0))
+            foreach (Feed each in dock.Feeds.All.Where(f => f.Numbers.Count + f.Views.Count > 0))
             {
                 Feed f = each;
                 m.Items.Add(new ToolStripMenuItem("From " + f.App) { Enabled = false });
@@ -591,6 +666,7 @@ namespace WindowDock
                     row = Entry(n.Name, delegate { row.Checked = !row.Checked; dock.SetShown(f, n, row.Checked); }, dock.Shows(f, n));
                     m.Items.Add(row);
                 }
+                if (f.Views.Count > 0) m.Items.Add(CardChoices(f));
             }
             if (m.Items.Count == 0) m.Items.Add(new ToolStripMenuItem("No app sends numbers at the moment") { Enabled = false });
             foreach (string file in dock.Feeds.Unreadable) m.Items.Add(new ToolStripMenuItem("Can't make sense of " + file) { Enabled = false });
@@ -659,11 +735,12 @@ namespace WindowDock
             m.Items.Add(Entry("Add several windows...", Choose, false));
             m.Items.Add(Entry("Tidy up now", delegate { dock.Refresh(); dock.Arrange(); }, false));
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(Entry("Keep docked windows off Windows' taskbar", () => dock.SetAllOffTaskbar(!s.OffTaskbar), s.OffTaskbar));
+            m.Items.Add(TabChoices("Taskbar and Alt+Tab, for all of them", s.OffTaskbar, s.AltTab, dock.SetAllOffTaskbar));
             m.Items.Add(HoldChoice("Terminals go to Hold when minimised"));
             m.Items.Add(Entry("Show apps that aren't open", ToggleClosed, s.ShowClosed));
             m.Items.Add(Entry("Show a preview when you point at a button", delegate { s.Previews = !s.Previews; dock.Save(); }, s.Previews));
             m.Items.Add(Entry("Numbers from other apps...", () => Later(ShowNumbersMenu), false));
+            if (dock.AnyTasks) m.Items.Add(Entry("Show the list of tasks from other apps", () => dock.SetTasks(!s.ShowTasks), s.ShowTasks));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Entry("Side panel pushes the browsers over", () => Change(() => s.SideFloats = false), !s.SideFloats));
             m.Items.Add(Entry("Side panel floats on top", () => Change(() => s.SideFloats = true), s.SideFloats));
@@ -889,7 +966,7 @@ namespace WindowDock
             foreach (Feed f in dock.Feeds.All)
             {
                 List<Figure> rows = f.Numbers.Where(n => dock.Shows(f, n)).ToList();
-                if (f.Unseen.Count > 0 && f.Button == null || rows.Count > 0 && heads && !top) rows.Insert(0, null);
+                if ((f.Unseen.Count > 0 || f.Views.Count > 0) && f.Button == null || rows.Count > 0 && heads && !top) rows.Insert(0, null);
                 if (rows.Count > 0) groups.Add(new Group { Feed = f, Rows = rows });
             }
             return groups;
@@ -1012,7 +1089,7 @@ namespace WindowDock
             Func<string, int> wide = t => TextRenderer.MeasureText(g, t, small, r.Size, flags).Width;
             string label = n.Label;
             int left = r.Width - wide(n.Value) - S(2);
-            while (label.Length > 3 && wide(label) > left) label = label.Substring(0, label.Length - 1);
+            for (int cut = n.Label.Length - 1; cut > 1 && wide(label) > left; cut--) label = n.Label.Substring(0, cut).TrimEnd() + "\u2026";
             if (wide(label) <= left)   // otherwise the value needs all of the room
             {
                 TextRenderer.DrawText(g, label, small, r, f.Late ? Faint : Text2, flags);
