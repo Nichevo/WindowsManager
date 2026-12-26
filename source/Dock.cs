@@ -13,7 +13,7 @@ namespace WindowDock
     {
         public readonly Settings Settings;
         public readonly Feeds Feeds;
-        readonly string settingsPath, hiddenPath, pastPath;
+        readonly string settingsPath, hiddenPath, pastPath, openedPath;
         readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
         readonly Dictionary<uint, string> exes = new Dictionary<uint, string>();
         readonly Dictionary<uint, string> profiles = new Dictionary<uint, string>();
@@ -36,6 +36,7 @@ namespace WindowDock
             settingsPath = Path.Combine(dir, "settings.json");
             hiddenPath = Path.Combine(dir, "hidden.txt");
             pastPath = Path.Combine(dir, "history.txt");
+            openedPath = Path.Combine(dir, "opened.txt");
             Feeds.LoadPast(pastPath, DateTime.UtcNow);
             Settings = Settings.Load(settingsPath);
             RecoverHidden();
@@ -192,7 +193,10 @@ namespace WindowDock
                     Bind(pair.Key, pair.Value);
                     free.Remove(pair.Value);
                     changed = true;
-                    if (pair.Key.Slot == Slot.Hold) Rejoin(pair.Key, same);
+                    if (pair.Key.Slot == Slot.Hold) { Rejoin(pair.Key, same); continue; }
+                    bool away = pair.Key.Away && same;   // hidden when the dock closed, so it is again when the dock is back
+                    pair.Key.Away = false;
+                    if (away) { HideWindow(pair.Key); Save(); }
                     else if (pair.Value.Shown) Show(pair.Key, true);
                 }
                 foreach (Item i in Settings.Items.Where(i => i.IsHeldTerminal && !i.Running && !i.Ended).ToArray())
@@ -447,7 +451,7 @@ namespace WindowDock
         {
             if (i.Ended) { Clear(i); return; }
             if (!i.Running) { Launch(i); return; }
-            if (i.Teller != null && !i.Teller.IsApart) { GoTo(i.Teller); return; }
+            if (i.Teller != null && !i.Teller.IsApart) { GoTo(i.Teller, "its button, for a new alert"); return; }
             bool look = i.Alert || i.News != null;   // then a click goes to the window, even if it is already showing
             i.Alert = false;
             if (i.Slot == Slot.Hold ? i.Visible && !look && Native.GetForegroundWindow() == i.Hwnd
@@ -589,6 +593,7 @@ namespace WindowDock
             if (IsOpen(slot))
             {
                 foreach (Item i in panel) i.WasShown = i.Visible;
+                Save();
                 foreach (Item i in panel.Where(i => i.Visible)) HideWindow(i);
                 Arrange();
             }
@@ -776,7 +781,7 @@ namespace WindowDock
         }
 
         // Goes to the app that sent a number or an alert.
-        public void GoTo(Feed f)
+        public void GoTo(Feed f, string why)
         {
             See(f);
             Item i = f.Button;
@@ -784,7 +789,7 @@ namespace WindowDock
             if (File.Exists(f.Open) && (f.OpensItself || !docked))
             {
                 Native.AllowSetForegroundWindow(-1);   // the copy that is running may come to the front
-                Start(f.App, f.Open, "");
+                Start(f.App, f.Open, "", why);
             }
             else if (docked)
             {
@@ -959,7 +964,7 @@ namespace WindowDock
                 if (opens)
                 {
                     cards[i] = w = new CardWindow(v.Name);
-                    w.Chosen += GoTo;
+                    w.Chosen += from => GoTo(from, "its card in the panel");
                     i.Hwnd = w.Handle;
                     i.Pid = ownPid;
                     i.Icon = CardWindow.Picture();
@@ -985,7 +990,7 @@ namespace WindowDock
         {
             if (!File.Exists(f.Open)) { Notice("Open " + f.App + " as usual to see its tasks."); return; }
             if (!done) Native.AllowSetForegroundWindow(-1);   // the copy that is running may come to the front
-            Start(f.App, f.Open, t == null ? "" : f.LinkTo(t, done));
+            Start(f.App, f.Open, t == null ? "" : f.LinkTo(t, done), t == null ? "the list of tasks" : done ? "ticking off a task" : "a task");
         }
 
         // ---- buttons on Windows' own taskbar ----
@@ -1100,11 +1105,20 @@ namespace WindowDock
             bool standalone = File.Exists(i.Exe) && !runtimes.Contains(Matching.ExeName(i.Exe).ToLowerInvariant())
                 && (!Matching.IsBrowser(i.Exe) || Matching.IsBrowserWindow(i.Exe, i.Title));
             if (!standalone) { Notice(i.Name + " isn't open. Start it as usual and it will go to its slot."); return; }
-            Start(i.Name, i.Exe, "");
+            Start(i.Name, i.Exe, "", "its button, while it wasn't open");
         }
 
-        void Start(string name, string path, string with)
+        // Everything the dock opens is noted with the reason, so "why did this open?" has an answer.
+        void Start(string name, string path, string with, string why)
         {
+            try
+            {
+                List<string> lines = File.Exists(openedPath) ? File.ReadAllLines(openedPath).ToList() : new List<string>();
+                lines.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + name + ": " + why);
+                File.WriteAllLines(openedPath, lines.Skip(lines.Count - 100));
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             try
             {
                 // Through Explorer, so apps don't inherit administrator rights from the dock. It can't pass anything on to them.
@@ -1349,7 +1363,7 @@ namespace WindowDock
                 if (p.Length != 2 || !long.TryParse(p[0], out h) || !uint.TryParse(p[1], out pid)) continue;
                 IntPtr hwnd = new IntPtr(h);
                 if (!Native.IsWindow(hwnd) || Native.Pid(hwnd) != pid) continue;
-                Item held = Settings.Items.FirstOrDefault(i => i.Slot == Slot.Hold && i.Away && i.Window == h);
+                Item held = Settings.Items.FirstOrDefault(i => !i.IsOwn && (i.Slot != Slot.Hold || i.Away) && i.Window == h);
                 if (held == null) { Native.ShowWindow(hwnd, Native.SW_SHOWNOACTIVATE); continue; }
                 Bind(held, Describe(hwnd, Native.Title(hwnd)));   // it can stay out of sight
                 held.HiddenByUs = true;
@@ -1365,9 +1379,10 @@ namespace WindowDock
                 if (i.IsOwn) { i.HiddenByUs = false; continue; }   // it goes with the dock
                 Lower(i);
                 // Held windows go to Windows' taskbar rather than all over the screen.
-                if (i.HiddenByUs) { Native.ShowWindow(i.Hwnd, i.Slot == Slot.Hold ? Native.SW_SHOWMINNOACTIVE : Native.SW_SHOWNOACTIVATE); i.HiddenByUs = false; }
+                if (i.HiddenByUs) { Native.ShowWindow(i.Hwnd, i.Slot == Slot.Hold ? Native.SW_SHOWMINNOACTIVE : Native.SW_SHOWNOACTIVATE); i.HiddenByUs = false; i.Away = true; }
                 ReturnTab(i);
             }
+            Save();
             SaveHidden();
             Feeds.SavePast(pastPath);
         }

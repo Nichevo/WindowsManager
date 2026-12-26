@@ -544,7 +544,7 @@ namespace WindowDock
             {
                 bool held = i.Slot == Slot.Hold;
                 Feed news = i.Teller != null && i.Teller.IsApart ? i.Teller : null;
-                if (news != null) m.Items.Add(Entry("Open " + news.App, () => dock.GoTo(news), false));
+                if (news != null) m.Items.Add(Entry("Open " + news.App, () => dock.GoTo(news, "the menu of its button"), false));
                 if (news == null ? i.WantsYou : i.Alert) m.Items.Add(Entry("Go to it", () => dock.Toggle(i, false), false));
                 if (i.Visible) m.Items.Add(Entry(held ? "Put away" : "Hide", delegate { dock.Hide(i); Invalidate(); }, false));
                 else m.Items.Add(Entry(held ? "Open" : "Show", delegate { dock.Show(i, true); Invalidate(); }, false));
@@ -1101,7 +1101,7 @@ namespace WindowDock
         {
             const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
             Glow(g, r);
-            hits.Add(new Hit { Bounds = r, Feed = f.Key, Number = n == null ? null : n.Label, Click = () => dock.GoTo(f) });
+            hits.Add(new Hit { Bounds = r, Feed = f.Key, Number = n == null ? null : n.Label, Click = () => dock.GoTo(f, n == null ? "its name on the bar" : "its number \"" + n.Label + "\" on the bar") });
             if (n == null)
             {
                 bool alert = f.NeedsName;

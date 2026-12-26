@@ -171,4 +171,6 @@ All of these use Ctrl+Alt.
 - Windows in Hold are hidden from the taskbar and from Alt+Tab. When you quit the dock, it puts them back on the taskbar. If it was ended by force, start it again to get them back.
 - Windows won't let the dock move apps that run as administrator, such as Task Manager. Choose "Restart as administrator" in the menu if you want to dock those.
 - Settings are saved in `%APPDATA%\WindowDock`. They include window titles and program paths, so don't share or commit them.
+- When you quit the dock, the popups it had hidden show again, so you can always reach them. When you start it again, it hides them again.
+- If a program opens when you didn't expect it, look in `%APPDATA%\WindowDock\opened.txt`. It lists the last 100 things the dock opened, when, and which click did it.
 - The dock makes no network connections.

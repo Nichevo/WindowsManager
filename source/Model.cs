@@ -33,7 +33,8 @@ namespace WindowDock
         public bool Named { get; set; }       // the user chose the name, so it doesn't follow the title
         public bool OffTaskbar { get; set; }  // no button on Windows' own taskbar
         public bool AltTab { get; set; }      // but still in Alt+Tab, which it otherwise leaves with that button
-        public bool Away { get; set; }        // out of sight, for a window in Hold and the dock's own
+        public bool Away { get; set; }        // out of sight, for a window in Hold and the dock's own; for others, hidden when the dock closed
+        public bool WasShown { get; set; }    // comes back when the side panel is reopened
         public string Command { get; set; }   // a code for what a terminal was started with, see Matching.Print
         public string View { get; set; }      // which of its app's own views shows when the user points at it; none for the live window
         public bool Tasks { get; set; }       // the dock's own window with the tasks that other apps send
@@ -49,7 +50,6 @@ namespace WindowDock
         [ScriptIgnore] public bool Visible;
         [ScriptIgnore] public bool Floating;     // dragged to another screen; left alone until shown again
         [ScriptIgnore] public bool Settling;     // just opened again, and goes back into Hold once the user turns to another window
-        [ScriptIgnore] public bool WasShown;     // comes back when the side panel is reopened
         [ScriptIgnore] public bool HiddenByUs;
         [ScriptIgnore] public bool RaisedByUs;   // made topmost by the dock, so the dock must undo it
         [ScriptIgnore] public int LeastWidth;     // set when a window refused to go as narrow as its slot
