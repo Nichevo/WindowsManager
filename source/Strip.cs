@@ -23,7 +23,10 @@ namespace WindowDock
     {
         public static readonly bool IsAdmin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
 
-        // After a restart as administrator, waits for the previous copy to finish.
+        // Asks the copy that is running to make way for this one, without showing the windows it had hidden.
+        public static readonly uint MakeWay = Native.RegisterWindowMessage("WindowDock.MakeWay");
+
+        // After an update or a restart as administrator, waits for the previous copy to finish.
         static bool Acquire(Mutex one)
         {
             try { return one.WaitOne(10000); }
@@ -37,7 +40,8 @@ namespace WindowDock
             bool first;
             using (var one = new Mutex(true, "WindowDock.SingleInstance", out first))
             {
-                if (!first && !(args.Contains("--wait") && Acquire(one))) return;
+                if (!first && args.Contains("--replace")) Native.PostMessage(Native.FindWindow(null, "Window Dock"), MakeWay, IntPtr.Zero, IntPtr.Zero);
+                if (!first && !((args.Contains("--wait") || args.Contains("--replace")) && Acquire(one))) return;
                 Native.MakeDpiAware();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -86,6 +90,7 @@ namespace WindowDock
         static readonly Slot[] Order = { Slot.Left, Slot.Right, Slot.Side, Slot.Top, Slot.Hold };
         readonly Preview preview = new Preview();
         readonly System.Windows.Forms.Timer hover = new System.Windows.Forms.Timer();   // until a preview opens, then for its text
+        bool replaced;     // another copy takes over as soon as this one has closed
         object spent;      // just clicked: no preview of it until the mouse has been elsewhere
         string[] words;    // in the terminal the mouse is on
         int turned;        // how far the wheel has gone towards the next view
@@ -161,7 +166,7 @@ namespace WindowDock
             Native.DeregisterShellHookWindow(Handle);
             EndPreview();
             for (int i = 1; i <= 19; i++) Native.UnregisterHotKey(Handle, i);
-            dock.Release();
+            dock.Release(replaced);
             Unbar();
             tray.Visible = false;
             base.OnFormClosing(e);
@@ -234,6 +239,7 @@ namespace WindowDock
                 }
                 return;
             }
+            if (m.Msg == (int)Program.MakeWay && Program.MakeWay != 0) { replaced = true; Later(Close); return; }
             if (m.Msg == (int)shellHook && shellHook != 0)
             {
                 if ((m.WParam.ToInt64() & 0xFFFF) == 0x8006) dock.Flashed(m.LParam);   // a window flashes
@@ -866,6 +872,7 @@ namespace WindowDock
         {
             try { Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--wait") { Verb = "runas", UseShellExecute = true }); }
             catch (System.ComponentModel.Win32Exception) { return; }   // they said no
+            replaced = true;
             Close();
         }
 

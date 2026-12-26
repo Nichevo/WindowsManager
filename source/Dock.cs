@@ -1371,7 +1371,8 @@ namespace WindowDock
             SaveHidden();
         }
 
-        public void Release()
+        // Gives the windows back. What was hidden shows again, unless another copy of the dock takes over at once.
+        public void Release(bool replaced)
         {
             PutBack();
             foreach (Item i in Settings.Items.Where(Reachable))
@@ -1379,6 +1380,11 @@ namespace WindowDock
                 if (i.IsOwn) { i.HiddenByUs = false; continue; }   // it goes with the dock
                 Lower(i);
                 // Held windows go to Windows' taskbar rather than all over the screen.
+                if (i.HiddenByUs && replaced)   // the next one finds it in the list below
+                {
+                    if (i.Owned) Native.TakeOwner(i.Hwnd);
+                    continue;
+                }
                 if (i.HiddenByUs) { Native.ShowWindow(i.Hwnd, i.Slot == Slot.Hold ? Native.SW_SHOWMINNOACTIVE : Native.SW_SHOWNOACTIVATE); i.HiddenByUs = false; i.Away = true; }
                 ReturnTab(i);
             }

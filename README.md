@@ -172,5 +172,6 @@ All of these use Ctrl+Alt.
 - Windows won't let the dock move apps that run as administrator, such as Task Manager. Choose "Restart as administrator" in the menu if you want to dock those.
 - Settings are saved in `%APPDATA%\WindowDock`. They include window titles and program paths, so don't share or commit them.
 - When you quit the dock, the popups it had hidden show again, so you can always reach them. When you start it again, it hides them again.
+- To put a new version in place without that, rename the `WindowDock.exe` that is running, put the new one there and run `WindowDock.exe --replace`. It takes over from the copy that is running, and what was hidden stays hidden.
 - If a program opens when you didn't expect it, look in `%APPDATA%\WindowDock\opened.txt`. It lists the last 100 things the dock opened, when, and which click did it.
 - The dock makes no network connections.

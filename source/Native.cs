@@ -113,6 +113,8 @@ namespace WindowDock
         [DllImport("user32.dll")] public static extern bool RegisterShellHookWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool DeregisterShellHookWindow(IntPtr h);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessage(string s);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr c);
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
         [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr mon, int type, out uint x, out uint y);
