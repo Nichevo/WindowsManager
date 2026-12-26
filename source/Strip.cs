@@ -68,7 +68,7 @@ namespace WindowDock
             public object What { get { return (object)Item ?? Feed; } }
         }
 
-        class Gap { public int At; public Slot Slot; public Item Before; }
+        class Gap { public Rectangle Line; public Slot Slot; public Item Before; }
 
         public static readonly Color Back = Color.FromArgb(28, 30, 34), Text1 = Color.FromArgb(230, 232, 236),
             Text2 = Color.FromArgb(150, 155, 164), Hover = Color.FromArgb(52, 56, 64), Accent = Color.FromArgb(86, 156, 255),
@@ -130,7 +130,7 @@ namespace WindowDock
             follow.Tick += delegate
             {
                 Gap on = Bounds.Contains(Cursor.Position) ? GapAt(PointToClient(Cursor.Position)) : null;
-                if ((on == null) != (landing == null) || on != null && on.At != landing.At) { landing = on; Invalidate(); }
+                if ((on == null) != (landing == null) || on != null && on.Line != landing.Line) { landing = on; Invalidate(); }
             };
         }
 
@@ -324,8 +324,7 @@ namespace WindowDock
         // Where a dragged button would land: the gap between buttons nearest the mouse.
         Gap GapAt(Point p)
         {
-            bool top = dock.Settings.BarOnTop;
-            return gaps.OrderBy(x => Math.Abs(x.At - (top ? p.X : p.Y))).FirstOrDefault();
+            return gaps.OrderBy(x => Math.Max(0, Math.Max(x.Line.Left - p.X, p.X - x.Line.Right)) + Math.Max(0, Math.Max(x.Line.Top - p.Y, p.Y - x.Line.Bottom))).FirstOrDefault();
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -974,19 +973,49 @@ namespace WindowDock
         // Apps that are not open are left out unless the user wants to see them.
         bool Listed(Item i) { return i.Running || i.Ended || dock.Settings.ShowClosed; }
 
-        // Names go when there is no room for them: first those above the numbers, then those under the buttons.
-        void Fit(bool top, out bool named, out List<Group> sent)
+        // How tightly the bar is packed.
+        class Pack
         {
-            int held = dock.In(Slot.Hold).Count(Listed), others = dock.Settings.Items.Count(Listed) - held, tries = 0;
-            do
+            public bool Named, Heads;         // names under the buttons and above the numbers
+            public int Space, Button, Row;    // between two slots, for a button without its name, and for a line of text
+            public int Abreast = 1;           // buttons side by side
+        }
+
+        // From roomy to tight. The first one that fits is used.
+        static readonly Pack[] Packs =
+        {
+            new Pack { Named = true, Heads = true, Space = 11, Button = 38, Row = 18 },
+            new Pack { Named = true, Space = 11, Button = 38, Row = 18 },
+            new Pack { Heads = true, Space = 11, Button = 38, Row = 18 },
+            new Pack { Heads = true, Space = 7, Button = 36, Row = 18 },
+            new Pack { Heads = true, Space = 7, Button = 32, Row = 17 },
+            new Pack { Heads = true, Space = 7, Button = 28, Row = 16 },
+            new Pack { Space = 7, Button = 28, Row = 16 },
+            new Pack { Heads = true, Space = 7, Button = 36, Row = 18, Abreast = 2 },
+            new Pack { Heads = true, Space = 7, Button = 32, Row = 16, Abreast = 2 },
+            new Pack { Space = 5, Button = 28, Row = 15, Abreast = 2 }
+        };
+
+        // A panel that is switched off takes little room: small buttons, side by side.
+        bool Small(Slot s) { return WindowDock.Layout.IsPanel(s) && !dock.IsOpen(s); }
+
+        int Abreast(Slot s, Pack k, bool top) { return Small(s) ? top ? 2 : 3 : k.Abreast; }
+
+        int Length(Slot s, Pack k, bool top) { return Small(s) ? 22 : (k.Named && k.Abreast == 1 ? 56 : k.Button) + (top ? 6 : 0); }
+
+        Pack Fit(bool top)
+        {
+            foreach (Pack k in Packs)
             {
-                named = tries < 2;
-                sent = Sent(top, tries % 2 == 0);
-                int need = top ? 78 + Order.Length * 75 + others * (named ? 62 : 46) + (held + 2) / 3 * 92 + 150
-                    : 42 + Order.Length * 31 + others * (named ? 56 : 38) + held * 18 + 98;
-                if (S(need + Room(sent, top)) <= (top ? Width : Height)) return;
+                int need = top ? 78 + 70 + 40 : 42 + 22 + 32;
+                foreach (Slot s in Order)
+                {
+                    int n = dock.In(s).Count(Listed), abreast = s != Slot.Hold ? Abreast(s, k, top) : top ? 3 : 1;
+                    need += (top ? 64 : 20) + k.Space + (n + abreast - 1) / abreast * (s != Slot.Hold ? Length(s, k, top) : top ? 92 : k.Row);
+                }
+                if (S(need + Room(Sent(top, k.Heads), k, top)) <= (top ? Width : Height)) return k;
             }
-            while (++tries < 4);
+            return Packs[Packs.Length - 1];
         }
 
         // What one app has on the bar: a row for each number. A null row is the app's name.
@@ -1007,7 +1036,7 @@ namespace WindowDock
         }
 
         // Rows go three to a column when the bar is on top.
-        static int Room(List<Group> groups, bool top) { return groups.Sum(x => 10 + (top ? (x.Rows.Count + 2) / 3 * 84 : x.Rows.Count * 18)); }
+        static int Room(List<Group> groups, Pack k, bool top) { return groups.Sum(x => k.Space - 1 + (top ? (x.Rows.Count + 2) / 3 * 84 : x.Rows.Count * k.Row)); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -1016,14 +1045,15 @@ namespace WindowDock
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             hits.Clear();
             gaps.Clear();
-            bool top = dock.Settings.BarOnTop, named;
-            List<Group> sent;
-            Fit(top, out named, out sent);
+            bool top = dock.Settings.BarOnTop;
+            Pack k = Fit(top);
             int p = S(8);   // how far along the bar we are
             // A box on the bar: its length along the bar and its size across it.
             Func<int, int, Rectangle> box = (len, across) => top
                 ? new Rectangle(p, (Height - S(across)) / 2, S(len), S(across))
                 : new Rectangle((Width - S(across)) / 2, p, S(across), S(len));
+            // Where a dragged button would land here, right across the bar.
+            Func<Rectangle> line = () => top ? new Rectangle(p, S(4), 0, Height - S(8)) : new Rectangle(S(4), p, Width - S(8), 0);
             using (var small = new Font("Segoe UI", S(10), GraphicsUnit.Pixel))
             using (var sign = new Font("Segoe UI", S(20), GraphicsUnit.Pixel))
             {
@@ -1038,6 +1068,7 @@ namespace WindowDock
                 {
                     DrawHead(g, top ? box(62, 26) : box(18, 62), s, small);
                     p += S(top ? 64 : 20);
+                    int abreast = Abreast(s, k, top), length = Length(s, k, top), beside = 0;
                     foreach (Item i in dock.In(s))
                     {
                         if (WindowDock.Layout.IsPanel(s)) n++;   // counts the ones left out too, so the shortcuts don't shift
@@ -1045,24 +1076,30 @@ namespace WindowDock
                         if (s == Slot.Hold)
                         {
                             // Short rows, three to a column when the bar is on top.
-                            Rectangle row = top ? new Rectangle(p, S(3) + held % 3 * S(18), S(90), S(18)) : box(18, 62);
-                            gaps.Add(new Gap { At = p, Slot = s, Before = i });
+                            Rectangle row = top ? new Rectangle(p, S(3) + held % 3 * S(18), S(90), S(18)) : box(k.Row, 62);
+                            gaps.Add(new Gap { Line = line(), Slot = s, Before = i });
                             DrawHeld(g, i, small, row);
                             held++;
-                            if (!top) p += S(18); else if (held % 3 == 0) p += S(92);
+                            if (!top) p += S(k.Row); else if (held % 3 == 0) p += S(92);
                             continue;
                         }
-                        gaps.Add(new Gap { At = p, Slot = s, Before = i });
-                        int length = top ? (named ? 60 : 44) : (named ? 54 : 36);
-                        DrawItem(g, i, small, top ? box(length, 54) : box(length, 60), WindowDock.Layout.IsPanel(s) ? n : 0, named);
-                        p += S(length + 2);
+                        Rectangle r = box(length - 2, top ? 54 : 60);
+                        if (abreast > 1)
+                        {
+                            if (top) r = new Rectangle(r.Left, r.Top + r.Height * beside / abreast, r.Width, r.Height / abreast);
+                            else r = new Rectangle(r.Left + r.Width * beside / abreast, r.Top, r.Width / abreast, r.Height);
+                        }
+                        gaps.Add(new Gap { Line = abreast == 1 ? line() : top ? new Rectangle(r.Left, r.Top, r.Width, 0) : new Rectangle(r.Left, r.Top, 0, r.Height), Slot = s, Before = i });
+                        DrawItem(g, i, small, r, WindowDock.Layout.IsPanel(s) ? n : 0, k.Named && abreast == 1);
+                        if (++beside == abreast) { p += S(length); beside = 0; }
                     }
+                    if (beside > 0) p += S(length);
                     if (s == Slot.Hold && top && held % 3 != 0) p += S(92);
-                    gaps.Add(new Gap { At = p, Slot = s });
-                    p += S(5);
+                    gaps.Add(new Gap { Line = line(), Slot = s });
+                    p += S(k.Space / 2);
                     using (var pen = new Pen(Hover))
                         if (top) g.DrawLine(pen, p, S(10), p, Height - S(10)); else g.DrawLine(pen, S(10), p, Width - S(10), p);
-                    p += S(6);
+                    p += S(k.Space - k.Space / 2);
                 }
                 int closed = dock.Settings.Items.Count(i => !i.Running && !i.Ended);
                 if (closed > 0)
@@ -1071,36 +1108,38 @@ namespace WindowDock
                     DrawButton(g, top ? box(66, 26) : box(20, 62), all ? "tuck away" : closed + " not open", small, Text2, all ? "Tuck away the apps that aren't open" : "Show the apps that aren't open", ToggleClosed);
                     p += S(top ? 70 : 22);
                 }
-                DrawButton(g, box(36, 48), "+", sign, Text1, "Add a window. You can also drag a window onto the bar.", () => ShowMenu(AddMenu(), Cursor.Position));
-                p += S(38);
-                DrawButton(g, box(36, 48), "\u2261", sign, Text1, "Settings", () => ShowMenu(MainMenu(), Cursor.Position));
-                p += S(38);
-                DrawNumbers(g, sent, small, p, top);
+                Rectangle two = box(top ? 38 : 30, top ? 52 : 62);   // these share a line
+                Rectangle plus = top ? new Rectangle(two.Left, two.Top, two.Width, two.Height / 2) : new Rectangle(two.Left, two.Top, two.Width / 2, two.Height);
+                DrawButton(g, plus, "+", sign, Text1, "Add a window. You can also drag a window onto the bar.", () => ShowMenu(AddMenu(), Cursor.Position));
+                plus.Offset(top ? 0 : plus.Width, top ? plus.Height : 0);
+                DrawButton(g, plus, "\u2261", sign, Text1, "Settings", () => ShowMenu(MainMenu(), Cursor.Position));
+                p += S(top ? 40 : 32);
+                DrawNumbers(g, Sent(top, k.Heads), k, small, p, top);
                 // Rows move when a number comes or goes, so the mouse may be on another one now.
                 if (hot != null && hot.Feed != null) hot = hits.FirstOrDefault(h => h.Bounds == hot.Bounds) ?? hot;
                 if (landing != null)
                     using (var pen = new Pen(Accent, S(3)))
-                        if (top) g.DrawLine(pen, landing.At, S(4), landing.At, Height - S(4)); else g.DrawLine(pen, S(4), landing.At, Width - S(4), landing.At);
+                        g.DrawLine(pen, landing.Line.Location, new Point(landing.Line.Right, landing.Line.Bottom));
             }
         }
 
         // What other apps send, at the far end of the bar.
-        void DrawNumbers(Graphics g, List<Group> groups, Font small, int from, bool top)
+        void DrawNumbers(Graphics g, List<Group> groups, Pack pack, Font small, int from, bool top)
         {
-            int p = Math.Max(from, (top ? Width : Height) - S(Room(groups, top)));
+            int p = Math.Max(from, (top ? Width : Height) - S(Room(groups, pack, top)));
             using (var pen = new Pen(Hover))
             using (var big = new Font("Segoe UI", S(11), GraphicsUnit.Pixel))
                 foreach (Group group in groups)
                 {
                     if (top) g.DrawLine(pen, p, S(10), p, Height - S(10)); else g.DrawLine(pen, S(10), p, Width - S(10), p);
-                    p += S(5);
+                    p += S(pack.Space / 2);
                     for (int k = 0; k < group.Rows.Count; k++)
                     {
-                        Rectangle r = top ? new Rectangle(p + k / 3 * S(84), S(3) + k % 3 * S(18), S(74), S(18)) : new Rectangle((Width - S(66)) / 2, p + k * S(18), S(66), S(18));
+                        Rectangle r = top ? new Rectangle(p + k / 3 * S(84), S(3) + k % 3 * S(18), S(74), S(18)) : new Rectangle((Width - S(66)) / 2, p + k * S(pack.Row), S(66), S(pack.Row));
                         if (r.Right > Width || r.Bottom > Height) break;
                         DrawNumber(g, group.Feed, group.Rows[k], small, big, r);
                     }
-                    p += S(5) + (top ? (group.Rows.Count + 2) / 3 * S(84) : group.Rows.Count * S(18));
+                    p += S(pack.Space - 1 - pack.Space / 2) + (top ? (group.Rows.Count + 2) / 3 * S(84) : group.Rows.Count * S(pack.Row));
                 }
         }
 
@@ -1230,7 +1269,8 @@ namespace WindowDock
         {
             Glow(g, r);
             if (i.Visible) using (var b = new SolidBrush(Accent)) g.FillRectangle(b, r.Left, r.Top + S(8), S(3), r.Height - S(16));
-            var at = new Rectangle(r.Left + (r.Width - S(28)) / 2, named ? r.Top + S(5) : r.Top + (r.Height - S(28)) / 2, S(28), S(28));
+            int size = Math.Min(S(28), Math.Min(r.Width * 4 / 5, r.Height - S(4)));
+            var at = new Rectangle(r.Left + (r.Width - size) / 2, named ? r.Top + S(5) : r.Top + (r.Height - size) / 2, size, size);
             float opacity = !i.Running ? 0.25f : i.Visible ? 1f : 0.6f;
             if (i.Icon != null)
                 using (var a = new System.Drawing.Imaging.ImageAttributes())

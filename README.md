@@ -16,6 +16,8 @@ You need Windows 10 or 11 (64-bit). The compiler and .NET Framework 4.8 come wit
 - **Side** and **Top** are panels that can show several windows at once. Drag an edge to resize them, and drag buttons on the bar to change the order.
 - **Hold** is not a place on the screen. Its windows wait out of sight, and open where they were when you click their name.
 
+While Side or Top is switched off, its buttons are small and share a line. They still work: click one to show only that window. When the bar gets full, the names under the buttons go first, then the icons get smaller, and at last they go two side by side, so that everything stays on the bar.
+
 ## Add a window
 
 - Click **+** on the bar, then click a window. The slot it will go to is shown beside its name, and the arrow beside it lets you choose another.
