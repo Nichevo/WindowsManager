@@ -88,9 +88,9 @@ namespace WindowDock
 
         protected override void OnMouseLeave(EventArgs e) { mouse = new Point(-1, -1); Invalidate(); }
 
-        protected override void OnMouseUp(MouseEventArgs e)
+        protected override void Clicked(Point at)
         {
-            Hit h = e.Button == MouseButtons.Left ? At(e.Location) : null;
+            Hit h = At(at);
             if (h == null) return;
             if (h.Done)
             {

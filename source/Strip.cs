@@ -95,6 +95,7 @@ namespace WindowDock
         readonly List<Gap> gaps = new List<Gap>();
         Item pressed;      // the button held down, and whether it is being dragged
         Point pressedAt;
+        bool down;         // the left button went down on the bar, so letting it go there is a click
         bool moving;
         Gap landing;
         float scale = 1;
@@ -307,7 +308,8 @@ namespace WindowDock
         protected override void OnMouseDown(MouseEventArgs e)
         {
             Hit h = hits.FirstOrDefault(x => x.Bounds.Contains(e.Location));
-            pressed = e.Button == MouseButtons.Left && h != null ? h.Item : null;
+            down = e.Button == MouseButtons.Left;
+            pressed = down && h != null ? h.Item : null;
             pressedAt = e.Location;
             spent = h == null ? null : h.What;
             EndPreview();
@@ -482,16 +484,20 @@ namespace WindowDock
             string doing = i.Hung ? "Not responding" : i.News != null ? i.News
                 : i.Program == "" ? (i.Slot == Slot.Hold ? "Open" : i.Visible ? "Showing" : "Hidden")
                 : i.Busy == null ? "Running " + i.Program : i.Program + (i.Busy == true ? " is working" : " is waiting");
-            return doing + (i.Alert || i.Teller != null ? ", wants your attention. Click to go to it."
+            bool apart = i.Teller != null && i.Teller.IsApart;
+            return doing + (i.Alert || i.Teller != null && !apart ? ", wants your attention. Click to go to it."
                 : i.Settling ? ". Goes out of sight when you turn to another window."
                 : i.Slot == Slot.Hold ? (i.Visible ? ". Click to put it away." : ", out of sight. Click to open it.")
-                : i.Visible ? ". Click to hide it." : ". Click to show it.");
+                : i.Visible ? ". Click to hide it." : ". Click to show it.")
+                + (apart ? " Right-click to open " + i.Teller.App + "." : "");
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             Item dragged = moving ? pressed : null;
             Gap to = landing;
+            bool click = down && e.Button == MouseButtons.Left;
+            down = false;
             pressed = null;
             landing = null;
             moving = false;
@@ -505,7 +511,7 @@ namespace WindowDock
             Hit h = hits.FirstOrDefault(x => x.Bounds.Contains(e.Location));
             if (e.Button == MouseButtons.Right && h != null && h.Feed != null) ShowNumbersMenu();
             else if (e.Button == MouseButtons.Right) ShowMenu(h != null && h.Item != null ? ItemMenu(h.Item) : h != null && h.Head == Slot.Top ? TopMenu() : h != null && h.Head == Slot.Hold ? HoldMenu() : MainMenu(), PointToScreen(e.Location));
-            else if (e.Button == MouseButtons.Left && h != null)
+            else if (click && h != null)
             {
                 tip.SetToolTip(this, "");   // it described the state before this click
                 hot = null;
@@ -537,7 +543,9 @@ namespace WindowDock
             else
             {
                 bool held = i.Slot == Slot.Hold;
-                if (i.WantsYou) m.Items.Add(Entry("Go to it", () => dock.Toggle(i, false), false));
+                Feed news = i.Teller != null && i.Teller.IsApart ? i.Teller : null;
+                if (news != null) m.Items.Add(Entry("Open " + news.App, () => dock.GoTo(news), false));
+                if (news == null ? i.WantsYou : i.Alert) m.Items.Add(Entry("Go to it", () => dock.Toggle(i, false), false));
                 if (i.Visible) m.Items.Add(Entry(held ? "Put away" : "Hide", delegate { dock.Hide(i); Invalidate(); }, false));
                 else m.Items.Add(Entry(held ? "Open" : "Show", delegate { dock.Show(i, true); Invalidate(); }, false));
             }
@@ -958,15 +966,15 @@ namespace WindowDock
         // What one app has on the bar: a row for each number. A null row is the app's name.
         class Group { public Feed Feed; public List<Figure> Rows; }
 
-        // The name tells whose numbers these are, and carries the red dot for an app without
-        // a button. On a bar at the top it is only there for that, as it would take up a number's place.
+        // The name tells whose numbers these are, and carries the red dot for an app that has no button to
+        // go to it with. On a bar at the top it is only there for that, as it would take up a number's place.
         List<Group> Sent(bool top, bool heads)
         {
             var groups = new List<Group>();
             foreach (Feed f in dock.Feeds.All)
             {
                 List<Figure> rows = f.Numbers.Where(n => dock.Shows(f, n)).ToList();
-                if ((f.Unseen.Count > 0 || f.Views.Count > 0) && f.Button == null || rows.Count > 0 && heads && !top) rows.Insert(0, null);
+                if (f.NeedsName || f.Views.Count > 0 && f.Button == null || rows.Count > 0 && heads && !top) rows.Insert(0, null);
                 if (rows.Count > 0) groups.Add(new Group { Feed = f, Rows = rows });
             }
             return groups;
@@ -1077,7 +1085,7 @@ namespace WindowDock
             hits.Add(new Hit { Bounds = r, Feed = f.Key, Number = n == null ? null : n.Label, Click = () => dock.GoTo(f) });
             if (n == null)
             {
-                bool alert = f.Unseen.Count > 0 && f.Button == null;
+                bool alert = f.NeedsName;
                 Rectangle room = Rectangle.FromLTRB(r.Left, r.Top, r.Right - (alert ? S(9) : 0), r.Bottom);
                 string name = f.App.ToUpper();
                 if (TextRenderer.MeasureText(g, name, small, r.Size, flags).Width > room.Width) name = f.App;   // small letters take less room

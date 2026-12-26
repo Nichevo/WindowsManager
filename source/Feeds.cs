@@ -130,6 +130,11 @@ namespace WindowDock
         // window in the dock and a bigger one, with more to see, that they open themselves.
         [ScriptIgnore] public bool OpensItself { get { return Open != "" && Profile == ""; } }
 
+        // Its button is that of such a small window, which has nothing to do with the alerts.
+        // So the button only shows and hides it, and the app's name on the bar gets a red dot to click.
+        [ScriptIgnore] public bool IsApart { get { return OpensItself && Button != null && Button.IsPopup; } }
+        [ScriptIgnore] public bool NeedsName { get { return Unseen.Count > 0 && (Button == null || IsApart); } }
+
         public bool IsFrom(Item i)
         {
             return Profile != "" ? string.Equals(Folder(i.Profile), Profile, StringComparison.OrdinalIgnoreCase) : Pid != 0 && i.Pid == Pid;

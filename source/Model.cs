@@ -73,6 +73,7 @@ namespace WindowDock
 
         [ScriptIgnore] public bool Running { get { return Hwnd != IntPtr.Zero; } }
         [ScriptIgnore] public bool IsHeldTerminal { get { return Slot == Slot.Hold && Matching.IsTerminal(Class); } }
+        [ScriptIgnore] public bool IsPopup { get { return Layout.IsPanel(Slot) || Native.IsToolWindow(Hwnd); } }   // rather than the main window of its app
         [ScriptIgnore] public bool WantsYou { get { return Alert || News != null || Teller != null; } }
 
         // Every terminal looks the same, so in Hold each goes by what is in it now.

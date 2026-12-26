@@ -44,7 +44,7 @@ A red dot appears beside the name when the program stops or starts waiting for y
 
 ## Alerts and previews
 
-- A red dot on a button means the app wants your attention: it flashed its window, the number in its title went up, as in "(3) Chat", or it sent the dock an alert (see the next section). Click the button to go to that window.
+- A red dot on a button means the app wants your attention: it flashed its window, the number in its title went up, as in "(3) Chat", or it sent the dock an alert (see the next section). Click the button to go to that window. Some apps have a small window in a panel and a main window of their own. The button of the small one then still only shows and hides it. To see what the alert is about, click the app's name at the end of the bar, which has a red dot too, or right-click the button.
 - Point at a button to see a live picture of its window. For a terminal in Hold you see the last lines of its text. An app can also send views of its own to show there (see "Views from other apps").
 
 ## Numbers and alerts from other apps
@@ -70,7 +70,7 @@ The dock measures nothing itself. It shows what each program keeps in a small fi
 | Field | Means |
 | --- | --- |
 | `app` | The name shown above the numbers |
-| `pid` | The process that the app's windows belong to, so the red dot goes on its button |
+| `pid` | The process that the app's windows belong to, so the red dot goes on its button. If several are docked, it goes on the main one rather than on one in a panel |
 | `profile` | Instead of `pid`, for an app that is a browser window: its `--user-data-dir` folder |
 | `open` | Full path of a program or shortcut that brings up the app's window. A click on a number or an alert runs it, or goes to the docked window if there is no `open`. With `profile` it runs only when that window isn't open |
 | `numbers` | `label` has room for 4 characters and `value` for 9. `name` and `detail` show when you point at it. `level` is "ok", "warn" (yellow) or "bad" (red), or for prices "up" (green) or "down" (red) |

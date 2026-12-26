@@ -440,8 +440,8 @@ namespace WindowDock
         {
             if (i.Ended) { Clear(i); return; }
             if (!i.Running) { Launch(i); return; }
-            if (i.Teller != null) { GoTo(i.Teller); return; }
-            bool look = i.WantsYou;   // then a click goes to the window, even if it is already showing
+            if (i.Teller != null && !i.Teller.IsApart) { GoTo(i.Teller); return; }
+            bool look = i.Alert || i.News != null;   // then a click goes to the window, even if it is already showing
             i.Alert = false;
             if (i.Slot == Slot.Hold ? i.Visible && !look && Native.GetForegroundWindow() == i.Hwnd
                 : i.Visible && !look && !i.Floating && !(only && Placed(i.Slot).Count() > 1)) Hide(i);
@@ -489,7 +489,8 @@ namespace WindowDock
             bool front = Native.GetForegroundWindow() == h;
             Item seen = front ? Whose(h) : null;
             if (seen != null && seen.Alert) { seen.Alert = false; Changed(); }
-            Feed told = !front ? null : Feeds.All.FirstOrDefault(f => f.Unseen.Count > 0 && (f.Button != null ? f.Button == seen : f.Pid != 0 && f.Pid == Native.Pid(h)));
+            Feed told = !front ? null : Feeds.All.FirstOrDefault(f => f.Unseen.Count > 0 && (f.Button == null ? f.Pid != 0 && f.Pid == Native.Pid(h)
+                : f.Button == seen && !(f.IsApart && (h == seen.Hwnd || Native.GetAncestor(h, 3) == seen.Hwnd))));
             if (told != null) { See(told); Changed(); }
             Item i = Settings.Items.FirstOrDefault(x => x.Running && x.Hwnd == h);
             if (i == null || i.Visible || !OnScreen(h)) return;
@@ -746,8 +747,8 @@ namespace WindowDock
             foreach (Feed f in Feeds.All)
             {
                 f.Unseen = f.Alerts.Where(a => !Settings.SeenAlerts.Contains(f.Key + "/" + a.Id)).ToList();
-                // An app with several windows in the dock seldom has its main one in the strip at the top.
-                Item button = Settings.Items.Where(i => i.Running && f.IsFrom(i)).OrderBy(i => i.Slot == Slot.Top).FirstOrDefault();
+                // With several windows of an app in the dock, its main one is best, and a strip at the top the last to choose.
+                Item button = Settings.Items.Where(i => i.Running && f.IsFrom(i)).OrderBy(i => i.Slot == Slot.Top).ThenBy(i => i.IsPopup).FirstOrDefault();
                 changed |= button != f.Button;
                 f.Button = button;
                 if (button != null && f.Unseen.Count > 0) button.Teller = f;

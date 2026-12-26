@@ -14,6 +14,7 @@ namespace WindowDock
     class OwnWindow : Form
     {
         protected float scale = 1;
+        bool down;   // the left button went down here, so letting it go is a click
 
         protected OwnWindow(string title)
         {
@@ -34,6 +35,17 @@ namespace WindowDock
         {
             if (m.Msg == 0x21) m.Result = new IntPtr(3); else base.WndProc(ref m);
         }
+
+        protected override void OnMouseDown(MouseEventArgs e) { down = e.Button == MouseButtons.Left; }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            bool click = down && e.Button == MouseButtons.Left;
+            down = false;
+            if (click) Clicked(e.Location);
+        }
+
+        protected virtual void Clicked(Point at) { }
 
         protected int S(int v) { return (int)Math.Round(v * scale); }
     }
@@ -292,7 +304,7 @@ namespace WindowDock
 
         protected override void OnMouseEnter(EventArgs e) { over = true; Cursor = feed != null && feed.Open != "" ? Cursors.Hand : Cursors.Default; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { over = false; Invalidate(); }
-        protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Left && feed != null) Chosen(feed); }
+        protected override void Clicked(Point at) { if (feed != null) Chosen(feed); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
