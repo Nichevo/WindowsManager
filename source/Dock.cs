@@ -161,7 +161,7 @@ namespace WindowDock
                 i.Unread = unread;
                 if (DateTime.UtcNow < quietUntil) continue;
                 bool now = OnScreen(i.Hwnd);
-                if (now && i.HiddenByUs && front != i.Hwnd) { HideWindow(i); continue; }   // the app put it back by itself
+                if (now && i.HiddenByUs && front != i.Hwnd) { HideWindow(i); continue; }   // the app put it back by itself, see HideAgain
                 if (i.Slot == Slot.Hold)
                 {
                     bool put = !now && !i.HiddenByUs && !desktop;   // minimising one puts it away
@@ -508,6 +508,21 @@ namespace WindowDock
             if (i.HiddenByUs && !front) return;   // it only showed itself
             Show(i, true);
             Changed();
+        }
+
+        public bool IsHidden(IntPtr h) { return Settings.Items.Any(i => i.HiddenByUs && i.Hwnd == h); }
+
+        // A hidden window showed itself. It goes again at once, not only when Refresh comes by. One that
+        // insists is left to Refresh, so the two don't keep each other busy.
+        public void HideAgain(IntPtr h)
+        {
+            Item i = Settings.Items.FirstOrDefault(x => x.Running && x.HiddenByUs && x.Hwnd == h);
+            if (i == null || !OnScreen(h) || Native.GetForegroundWindow() == h) return;
+            TimeSpan since = DateTime.UtcNow - i.CameBack;
+            i.CameBack = DateTime.UtcNow;
+            if (since.TotalSeconds < 1) return;
+            HideWindow(i);
+            if (since.TotalMinutes > 1) Note(i.Name, "showed itself, and was hidden again");
         }
 
         public void Hide(Item i)
@@ -1109,7 +1124,7 @@ namespace WindowDock
         }
 
         // Everything the dock opens is noted with the reason, so "why did this open?" has an answer.
-        void Start(string name, string path, string with, string why)
+        void Note(string name, string why)
         {
             try
             {
@@ -1119,6 +1134,11 @@ namespace WindowDock
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+        }
+
+        void Start(string name, string path, string with, string why)
+        {
+            Note(name, why);
             try
             {
                 // Through Explorer, so apps don't inherit administrator rights from the dock. It can't pass anything on to them.

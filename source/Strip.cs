@@ -85,7 +85,7 @@ namespace WindowDock
         readonly ToolTip tip = new ToolTip { InitialDelay = 350, ShowAlways = true };
         readonly NotifyIcon tray = new NotifyIcon { Text = "Window Dock", Visible = true };
         readonly Native.WinEventProc moveHook, openHook;   // held here so they are not garbage collected
-        IntPtr foreground, restored;
+        IntPtr foreground, restored, shown;
         readonly uint taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated"), shellHook = Native.RegisterWindowMessage("SHELLHOOK");
         static readonly Slot[] Order = { Slot.Left, Slot.Right, Slot.Side, Slot.Top, Slot.Hold };
         readonly Preview preview = new Preview();
@@ -151,6 +151,7 @@ namespace WindowDock
             hook = Native.SetWinEventHook(0x0A, 0x0B, IntPtr.Zero, moveHook, 0, 0, 2);
             foreground = Native.SetWinEventHook(0x03, 0x03, IntPtr.Zero, openHook, 0, 0, 2);
             restored = Native.SetWinEventHook(0x17, 0x17, IntPtr.Zero, openHook, 0, 0, 2);
+            shown = Native.SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, openHook, 0, 0, 2);
             Native.RegisterShellHookWindow(Handle);
             dock.Refresh();
             timer.Start();
@@ -163,6 +164,7 @@ namespace WindowDock
             Native.UnhookWinEvent(hook);
             Native.UnhookWinEvent(foreground);
             Native.UnhookWinEvent(restored);
+            Native.UnhookWinEvent(shown);
             Native.DeregisterShellHookWindow(Handle);
             EndPreview();
             for (int i = 1; i <= 19; i++) Native.UnregisterHotKey(Handle, i);
@@ -289,7 +291,9 @@ namespace WindowDock
         // Something came to the front, or back from being minimised.
         void OnOpened(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint thread, uint time)
         {
-            if (obj == 0 && h != IntPtr.Zero && h != Handle) Later(delegate { dock.Opened(h); });
+            if (obj != 0 || h == IntPtr.Zero || h == Handle) return;
+            if (ev != 0x8002) Later(delegate { dock.Opened(h); });
+            else if (child == 0 && dock.IsHidden(h)) Later(delegate { dock.HideAgain(h); });   // everything that shows is reported here, menus too
         }
 
         void OnMoveSize(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint thread, uint time)

@@ -66,6 +66,7 @@ namespace WindowDock
         [ScriptIgnore] public int QuietLooks;     // how often in a row no program was found in a terminal
         [ScriptIgnore] public bool Hung;
         [ScriptIgnore] public Feed Teller;        // what its app sends the dock, while there is a new alert in it
+        [ScriptIgnore] public DateTime CameBack;  // when it last showed itself although it was hidden
         [ScriptIgnore] public bool TabGone;       // the dock took its button off Windows' taskbar
         [ScriptIgnore] public bool Owned;         // or gave it a hidden owner, which does the same but leaves it in Alt+Tab
         [ScriptIgnore] public bool TabShown;      // the window could be seen the last time the dock looked
