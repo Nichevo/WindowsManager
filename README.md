@@ -49,7 +49,7 @@ A red dot appears beside the name when the program stops or starts waiting for y
 
 ## Numbers and alerts from other apps
 
-Other programs can show numbers at the end of the bar, such as how busy the PC is, and raise the red dot. Point at a number for details and a graph of its last hour, click it to go to its app, and right-click it to choose which numbers show.
+Other programs can show numbers at the end of the bar, such as how busy the PC is, and raise the red dot. Point at a number for details and a graph of its past, click it to go to its app, and right-click it to choose which numbers show. The graph covers the last hour. For numbers that change slowly, choose 6 or 24 hours under "Graphs show" in the same menu, for each app. The dock remembers a day of each number, also when it is closed and started again.
 
 The dock measures nothing itself. It shows what each program keeps in a small file of its own, `%LOCALAPPDATA%\WindowDock\feeds\<name>.json`:
 
@@ -73,7 +73,7 @@ The dock measures nothing itself. It shows what each program keeps in a small fi
 | `pid` | The process that the app's windows belong to, so the red dot goes on its button. If several are docked, it goes on the main one rather than on one in a panel |
 | `profile` | Instead of `pid`, for an app that is a browser window: its `--user-data-dir` folder |
 | `open` | Full path of a program or shortcut that brings up the app's window. A click on a number or an alert runs it, or goes to the docked window if there is no `open`. With `profile` it runs only when that window isn't open |
-| `numbers` | `label` has room for 4 characters and `value` for 9. `name` and `detail` show when you point at it. `level` is "ok", "warn" (yellow) or "bad" (red), or for prices "up" (green) or "down" (red) |
+| `numbers` | `label` has room for 4 characters and `value` for 9. `name` and `detail` show when you point at it. `level` is "ok", "warn" (yellow) or "bad" (red), or for prices "up" (green) or "down" (red). `graph`, as in a view (see "Views from other apps"), is for an app that keeps the past itself. It then shows instead of what the dock remembers |
 | `alerts` | What the user hasn't dealt with yet, newest first. An alert keeps the same `id` for as long as it lasts |
 
 All fields are optional. A program that writes such a file should:
@@ -85,7 +85,7 @@ All fields are optional. A program that writes such a file should:
 
 ## Tasks from other apps
 
-A to-do app can put its most important tasks in the same file. The dock then opens a small Tasks window in the side panel, which you can move, hide and order like any other. Click a task to open it in its app, or click the ring in front of it to tick it off there. To do without the window, right-click its button and choose "Remove from dock". The menu brings it back.
+A to-do app can put its most important tasks in the same file. They show when you point at the app's button, instead of the picture of its window. Turn the mouse wheel to see the window. To have them always in view, right-click the button, choose "Keep in the side panel" and then "Tasks". That opens a small Tasks window, which you can move, hide and order like any other. In there, click a task to open it in its app, or click the ring in front of it to tick it off.
 
 ```json
 {
@@ -108,7 +108,7 @@ A to-do app can put its most important tasks in the same file. The dock then ope
 | `openTask` | What the dock starts `open` with when you click a task. `{id}` becomes the id of the task |
 | `doneTask` | The same for ticking it off. Without it there are no rings |
 
-Tasks stay on the dock for a week when the app has closed, with the time the list is from. So such an app writes the file again once a minute while it runs, and doesn't delete it when it closes. `open` should not start a second copy of the app, but pass the link on to the one that is running.
+In the side panel, tasks stay for a week when the app has closed, with the time the list is from. So such an app writes the file again once a minute while it runs, and doesn't delete it when it closes. `open` should not start a second copy of the app, but pass the link on to the one that is running.
 
 ## Views from other apps
 

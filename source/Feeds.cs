@@ -18,6 +18,7 @@ namespace WindowDock
         public string Value { get; set; }
         public string Level { get; set; }    // ok, warn or bad, or up or down for prices
         public string Detail { get; set; }
+        public View.Curve Graph { get; set; }   // its past, from an app that keeps that itself
     }
 
     public class AppAlert
@@ -66,6 +67,7 @@ namespace WindowDock
         public Curve Graph { get; set; }
         public string Picture { get; set; }   // a png beside the app's file
         public double[] Part { get; set; }    // left, top, width and height, as shares of the inside of the window
+        [ScriptIgnore] public bool IsTasks;   // made by the dock from the app's tasks
 
         // That part, for a window that is this big inside.
         public Rectangle Cut(Size all) { return Part == null ? Rectangle.Empty : new Rectangle((int)(all.Width * Part[0]), (int)(all.Height * Part[1]), (int)(all.Width * Part[2]), (int)(all.Height * Part[3])); }
@@ -158,6 +160,7 @@ namespace WindowDock
                 n.Value = Line(n.Value, 16);
                 n.Level = Line(n.Level, 8).ToLowerInvariant();
                 n.Detail = Text(n.Detail);
+                n.Graph = Trim(n.Graph);
             }
             f.Numbers = f.Numbers.Where(n => n.Label != "" && n.Value != "").GroupBy(n => n.Label).Select(g => g.First()).Take(12).ToList();
             f.Alerts = (f.Alerts ?? new List<AppAlert>()).Where(a => a != null).Take(20).ToList();
@@ -192,6 +195,22 @@ namespace WindowDock
             return f;
         }
 
+        // Its tasks as a view, the first one, so that they show when the user points at its button.
+        public void ListTasks(DateTime now)
+        {
+            View v = Views.FirstOrDefault(x => x.IsTasks);
+            if (v == null)
+            {
+                Views.RemoveAll(x => x.Id == "tasks");
+                Views.Insert(0, v = new View { Id = "tasks", Name = "Tasks", Picture = "", IsTasks = true });
+            }
+            List<ToDo> some = Tasks.Take(12).ToList();
+            v.Rows = some.Select(t => new View.Row { Label = (t.Star ? "\u2605 " : "") + t.Title, Value = t.When(now), Level = t.IsLate(now) ? "bad" : "" }).ToList();
+            int more = More + Tasks.Count - some.Count;
+            if (some.Count == 0) v.Rows.Add(new View.Row { Label = more > 0 ? "Nothing pressing" : "Nothing left to do", Value = "", Level = "" });
+            if (more > 0) v.Rows.Add(new View.Row { Label = more + " more in " + App, Value = "", Level = "quiet" });
+        }
+
         static void Trim(View v)
         {
             v.Id = Line(v.Id, 60);
@@ -206,13 +225,7 @@ namespace WindowDock
                 r.Values = Usable(r.Values);
                 if (r.Share != null) r.Share = r.Share > 0 ? Math.Min(1, r.Share.Value) : 0;
             }
-            if (v.Graph != null)
-            {
-                v.Graph.Values = Usable(v.Graph.Values);
-                v.Graph.From = Line(v.Graph.From, 20);
-                v.Graph.To = Line(v.Graph.To, 20);
-                if (v.Graph.Values == null) v.Graph = null;
-            }
+            v.Graph = Trim(v.Graph);
             v.Picture = Regex.IsMatch(v.Picture ?? "", @"^[^\\/:*?""<>|]+\.png$", RegexOptions.IgnoreCase) ? v.Picture : "";
             if (v.Part == null) return;
             double[] p = v.Part.Select(x => x > 0 ? Math.Min(1, x) : 0).ToArray();
@@ -220,7 +233,15 @@ namespace WindowDock
             v.Part = p.Length == 4 && p[2] >= 0.01 && p[3] >= 0.01 ? p : null;
         }
 
-        // Null when there is nothing to draw.
+        // Null when there is nothing to draw, as below.
+        static View.Curve Trim(View.Curve c)
+        {
+            if (c == null || (c.Values = Usable(c.Values)) == null) return null;
+            c.From = Line(c.From, 20);
+            c.To = Line(c.To, 20);
+            return c;
+        }
+
         static List<double?> Usable(List<double?> all)
         {
             if (all == null) return null;
@@ -257,6 +278,7 @@ namespace WindowDock
         public readonly DateTime At;
         public readonly string Text, Unit;
         public readonly double Value;   // NaN when the app sent words
+        public bool Rough;              // stands for a few minutes, see Feeds.Thin
 
         public Reading(DateTime at, string text)
         {
@@ -289,8 +311,9 @@ namespace WindowDock
         public string Range, Extremes, Middle = "";
 
         // Null when there is nothing to draw yet.
-        public static Graph Of(IList<Reading> past, DateTime now, TimeSpan late)
+        public static Graph Of(IList<Reading> past, DateTime now, TimeSpan late, int hours = 1)
         {
+            past = past.Where(r => now - r.At <= TimeSpan.FromHours(hours)).ToList();
             Reading last = past.LastOrDefault(r => !double.IsNaN(r.Value));
             if (last == null) return null;
             var g = new Graph();
@@ -299,7 +322,7 @@ namespace WindowDock
             foreach (Reading r in past)
             {
                 bool shown = !double.IsNaN(r.Value) && r.Unit == last.Unit;
-                if (!shown || line.Count > 0 && r.At - line[line.Count - 1].At > late) end();
+                if (!shown || line.Count > 0 && r.At - line[line.Count - 1].At > (r.Rough || line[line.Count - 1].Rough ? Feeds.RoughGap : late)) end();
                 if (shown) line.Add(r);
             }
             end();
@@ -323,7 +346,8 @@ namespace WindowDock
                 if (g.High == g.Low) g.High++;
             }
             double seconds = (g.To - g.From).TotalSeconds, minutes = Math.Round(seconds / 60);
-            g.Range = seconds < 90 ? "Last " + (int)seconds + " seconds" : minutes < 60 ? "Last " + minutes + " minutes" : "Last hour";
+            g.Range = seconds < 90 ? "Last " + (int)seconds + " seconds" : minutes < 60 ? "Last " + minutes + " minutes" : hours == 1 ? "Last hour"
+                : minutes > hours * 60 - 10 ? "Last " + hours + " hours" : "Since " + g.From.ToLocalTime().ToShortTimeString();
             g.Extremes = least.Text == most.Text ? "always " + most.Text : "lowest " + least.Text + ", highest " + most.Text;
             return g;
         }
@@ -332,9 +356,12 @@ namespace WindowDock
     // Reads those files. Each app keeps its own up to date, all in one folder.
     public class Feeds
     {
-        static readonly TimeSpan Late = TimeSpan.FromSeconds(30), Gone = TimeSpan.FromMinutes(5), Kept = TimeSpan.FromHours(1), TasksKept = TimeSpan.FromDays(7);
+        static readonly TimeSpan Late = TimeSpan.FromSeconds(30), Gone = TimeSpan.FromMinutes(5), Kept = TimeSpan.FromHours(24), TasksKept = TimeSpan.FromDays(7);
+        static readonly TimeSpan Fine = TimeSpan.FromHours(1), Step = TimeSpan.FromMinutes(2);
+        public static readonly TimeSpan RoughGap = TimeSpan.FromMinutes(5);   // two such readings can be almost two steps apart
         public readonly string Folder;
         readonly Dictionary<string, List<Reading>> past = new Dictionary<string, List<Reading>>();   // by "app/label"
+        DateTime nextThin;
         readonly Dictionary<string, DateTime> leftBehind = new Dictionary<string, DateTime>();   // old files without tasks, and when they were written
 
         public List<Feed> All = new List<Feed>();              // by name
@@ -386,10 +413,21 @@ namespace WindowDock
                     f.Alerts.Clear();
                     f.Views.Clear();
                 }
+                else if (f.Tasks != null) f.ListTasks(now.ToLocalTime());
                 bool late = now - f.Written > Late;
                 changed |= late != f.Late;
                 f.Late = late;
                 next.Add(f);
+            }
+            if (now > nextThin)
+            {
+                nextThin = now + RoughGap;
+                foreach (string k in past.Keys.ToList())
+                {
+                    List<Reading> old = Thin(past[k].Where(r => now - r.At > Fine));
+                    foreach (Reading r in old) r.Rough = true;
+                    past[k] = old.Concat(past[k].Where(r => now - r.At <= Fine)).ToList();
+                }
             }
             changed |= next.Count != All.Count;
             All = next.OrderBy(f => f.App, StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -397,7 +435,7 @@ namespace WindowDock
             return changed;
         }
 
-        // Remembers its numbers for an hour.
+        // Remembers its numbers for a day.
         void Keep(Feed f)
         {
             foreach (Figure n in f.Numbers)
@@ -410,10 +448,65 @@ namespace WindowDock
             foreach (string old in past.Keys.Where(k => f.Written - past[k][past[k].Count - 1].At > Kept).ToList()) past.Remove(old);
         }
 
-        public Graph GraphOf(string app, string label, DateTime now)
+        // The lowest and the highest of every two minutes, which is all that a graph of many hours can show.
+        static List<Reading> Thin(IEnumerable<Reading> all)
         {
+            var some = new List<Reading>();
+            foreach (var step in all.Where(r => !double.IsNaN(r.Value)).GroupBy(r => new { At = r.At.Ticks / Step.Ticks, r.Unit }))
+            {
+                Reading least = step.OrderBy(r => r.Value).First(), most = step.OrderByDescending(r => r.Value).First();
+                some.AddRange(new[] { least, most }.Distinct().OrderBy(r => r.At));
+            }
+            return some;
+        }
+
+        // Takes along what the numbers have been when the dock starts again: the name of each, and
+        // below it a line for every reading, with its time in seconds.
+        public void SavePast(string path)
+        {
+            var lines = new List<string>();
+            foreach (var p in past)
+            {
+                lines.Add("=" + p.Key);
+                lines.AddRange(Thin(p.Value).Select(r => (long)(r.At - Epoch).TotalSeconds + " " + r.Text));
+            }
+            try
+            {
+                File.WriteAllLines(path + ".tmp", lines);
+                File.Copy(path + ".tmp", path, true);
+                File.Delete(path + ".tmp");
+            }
+            catch (IOException) { }   // it is only for the graphs
+            catch (UnauthorizedAccessException) { }
+        }
+
+        public void LoadPast(string path, DateTime now)
+        {
+            string[] lines;
+            try { lines = File.ReadAllLines(path); }
+            catch (Exception) { return; }
+            List<Reading> all = null;
+            foreach (string l in lines)
+            {
+                if (l.StartsWith("=")) { past[l.Substring(1)] = all = new List<Reading>(); continue; }
+                string[] p = l.Split(new[] { ' ' }, 2);
+                long at;
+                if (all == null || p.Length < 2 || !long.TryParse(p[0], out at) || Math.Abs(at) > 1e11) continue;
+                var r = new Reading(Epoch.AddSeconds(at), p[1]) { Rough = true };
+                if (r.At <= now && now - r.At <= Kept && !double.IsNaN(r.Value)) all.Add(r);
+            }
+            foreach (string k in past.Keys.Where(k => past[k].Count == 0).ToList()) past.Remove(k);
+        }
+
+        static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        // What the app says itself, or else what the dock has seen in the last hours.
+        public Graph GraphOf(string app, string label, DateTime now, int hours = 1)
+        {
+            Figure n = All.Where(f => f.Key == app).SelectMany(f => f.Numbers).FirstOrDefault(x => x.Label == label);
+            if (n != null && n.Graph != null) return n.Graph.Draw();
             List<Reading> all;
-            return past.TryGetValue(app + "/" + label, out all) ? Graph.Of(all, now, Late) : null;
+            return past.TryGetValue(app + "/" + label, out all) ? Graph.Of(all, now, Late, hours) : null;
         }
 
         FileInfo[] Files()

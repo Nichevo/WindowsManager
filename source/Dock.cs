@@ -13,14 +13,14 @@ namespace WindowDock
     {
         public readonly Settings Settings;
         public readonly Feeds Feeds;
-        readonly string settingsPath, hiddenPath;
+        readonly string settingsPath, hiddenPath, pastPath;
         readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
         readonly Dictionary<uint, string> exes = new Dictionary<uint, string>();
         readonly Dictionary<uint, string> profiles = new Dictionary<uint, string>();
         readonly Dictionary<uint, bool> locked = new Dictionary<uint, bool>();
         readonly HashSet<IntPtr> takenOut = new HashSet<IntPtr>();   // windows the user removed from the dock, not to be put back by itself
         DateTime quietUntil;   // ignore state changes the dock itself just caused
-        DateTime nextLook, nextTabs;
+        DateTime nextLook, nextTabs, nextPast = DateTime.UtcNow.AddMinutes(10);
         IntPtr dragging;
         Rectangle dragStart;
 
@@ -35,6 +35,8 @@ namespace WindowDock
             Feeds = new Feeds(feeds);
             settingsPath = Path.Combine(dir, "settings.json");
             hiddenPath = Path.Combine(dir, "hidden.txt");
+            pastPath = Path.Combine(dir, "history.txt");
+            Feeds.LoadPast(pastPath, DateTime.UtcNow);
             Settings = Settings.Load(settingsPath);
             RecoverHidden();
         }
@@ -135,6 +137,11 @@ namespace WindowDock
             {
                 nextTabs = DateTime.UtcNow.AddSeconds(30);
                 foreach (Item i in Settings.Items.Where(i => !i.AltTab || !Native.HasOwner(i.Hwnd))) i.TabTries = Math.Max(i.TabTries, 1);
+            }
+            if (DateTime.UtcNow > nextPast)   // in case the dock doesn't get to end by itself
+            {
+                nextPast = DateTime.UtcNow.AddMinutes(10);
+                Feeds.SavePast(pastPath);
             }
             IntPtr front = Native.GetForegroundWindow();
             bool desktop = front == IntPtr.Zero || Native.Class(front) == "WorkerW" || Native.Class(front) == "Progman";   // "Show desktop" minimised everything
@@ -789,6 +796,19 @@ namespace WindowDock
             Changed();
         }
 
+        // How far back the graphs of its numbers go.
+        public int HoursOf(string app)
+        {
+            int h;
+            return Settings.GraphHours.TryGetValue(app, out h) ? Math.Max(1, Math.Min(24, h)) : 1;
+        }
+
+        public void SetHours(Feed f, int hours)
+        {
+            Settings.GraphHours[f.Key] = hours;
+            Save();
+        }
+
         public bool Shows(Feed f, Figure n) { return !Settings.HiddenNumbers.Contains(f.Key + "/" + n.Label); }
 
         public void SetShown(Feed f, Figure n, bool on)
@@ -801,17 +821,18 @@ namespace WindowDock
 
         // ---- what shows when the user points at an app ----
 
-        // Nothing means the live picture of the window. An app without a button has no such picture.
+        // Nothing means the live picture of the window, but tasks go before that until the user picks it.
+        // An app without a button has no such picture.
         public View ViewOf(Feed f, Item i)
         {
             string id;
             if (i != null) id = i.View; else Settings.Views.TryGetValue(f.Key, out id);
-            return f.Views.FirstOrDefault(v => v.Id == id) ?? (i == null ? f.Views.FirstOrDefault() : null);
+            return f.Views.FirstOrDefault(v => v.Id == id) ?? (i == null ? f.Views.FirstOrDefault() : id == null ? f.Views.FirstOrDefault(v => v.IsTasks) : null);
         }
 
         public void SetView(Feed f, Item i, View v)
         {
-            string id = v == null ? null : v.Id;
+            string id = v == null ? "" : v.Id;
             if (i != null) i.View = id; else Settings.Views[f.Key] = id;
             Save();
         }
@@ -830,11 +851,11 @@ namespace WindowDock
 
         public IEnumerable<string> TaskLines() { return list == null ? new string[0] : list.Lines(DateTime.Now); }
 
-        // It has a window for as long as an app sends any and the user wants it.
+        // It has a window for as long as an app sends any, if the user wants it.
         bool KeepTasks()
         {
             Item i = Settings.Items.FirstOrDefault(x => x.Tasks);
-            if (!Settings.ShowTasks || !AnyTasks)
+            if (!Settings.KeepTasks || !AnyTasks)
             {
                 if (list == null) return false;
                 bool gap = i != null && InPlace(i);
@@ -885,10 +906,11 @@ namespace WindowDock
 
         Item CardFor(Feed f, View v) { return Settings.Items.FirstOrDefault(i => i.Card == f.Key + "/" + v.Id); }
 
-        public bool HasCard(Feed f, View v) { return CardFor(f, v) != null; }
+        public bool HasCard(Feed f, View v) { return v.IsTasks ? Settings.KeepTasks : CardFor(f, v) != null; }
 
         public void SetCard(Feed f, View v, bool on)
         {
+            if (v.IsTasks) { SetTasks(on); return; }
             Item i = CardFor(f, v);
             if (!on) { if (i != null) DropCard(i); return; }
             if (i != null) return;
@@ -951,7 +973,7 @@ namespace WindowDock
 
         public void SetTasks(bool on)
         {
-            Settings.ShowTasks = on;
+            Settings.KeepTasks = on;
             KeepTasks();
             if (!on) Settings.Items.RemoveAll(i => i.Tasks);
             Save();
@@ -1347,6 +1369,7 @@ namespace WindowDock
                 ReturnTab(i);
             }
             SaveHidden();
+            Feeds.SavePast(pastPath);
         }
     }
 }

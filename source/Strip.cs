@@ -359,7 +359,7 @@ namespace WindowDock
             string title, doing;
             var notes = new List<Note>();
             if (hot == null || !Describe(hot, out title, out doing, notes)) { EndPreview(); return; }
-            Graph past = hot.Number == null ? null : dock.Feeds.GraphOf(hot.Feed, hot.Number, DateTime.UtcNow);
+            Graph past = hot.Number == null ? null : dock.Feeds.GraphOf(hot.Feed, hot.Number, DateTime.UtcNow, dock.HoursOf(hot.Feed));
             Feed from = ViewsAt(hot);
             View view = from == null ? null : dock.ViewOf(from, hot.Item);
             IntPtr of = hot.Item == null ? IntPtr.Zero : hot.Item.Hwnd;
@@ -371,7 +371,7 @@ namespace WindowDock
             }
             int others = from == null ? 0 : from.Views.Count - (hot.Item == null ? 1 : 0);
             preview.Display(title, doing, notes, of, words, RectangleToScreen(hot.Bounds), Bounds, dock.Monitor.Bounds, scale, past, view, dock.Feeds.Folder,
-                from == null ? "" : (view == null ? "The whole window" : view.Name) + (from.Late ? ", from " + from.Written.ToLocalTime().ToShortTimeString() : ""), others < 1 ? "" : others == 1 ? "   Scroll for 1 more" : "   Scroll for " + others + " more");
+                from == null ? "" : (view == null ? "The whole window" : view.Name) + (from.Late && !(view != null && view.IsTasks) ? ", from " + from.Written.ToLocalTime().ToShortTimeString() : ""), others < 1 ? "" : others == 1 ? "   Scroll for 1 more" : "   Scroll for " + others + " more");
         }
 
         // The app whose own views can show for this button, or for the name of an app without one.
@@ -674,6 +674,7 @@ namespace WindowDock
                     row = Entry(n.Name, delegate { row.Checked = !row.Checked; dock.SetShown(f, n, row.Checked); }, dock.Shows(f, n));
                     m.Items.Add(row);
                 }
+                if (f.Numbers.Any(n => n.Graph == null)) m.Items.Add(HourChoices(f));
                 if (f.Views.Count > 0) m.Items.Add(CardChoices(f));
             }
             if (m.Items.Count == 0) m.Items.Add(new ToolStripMenuItem("No app sends numbers at the moment") { Enabled = false });
@@ -682,6 +683,24 @@ namespace WindowDock
             Point at = Cursor.Position;
             if (dock.Settings.BarOnTop) at.Y = Bounds.Bottom; else at.X = dock.Settings.DockOnLeft ? Bounds.Right : Bounds.Left - m.PreferredSize.Width;
             ShowMenu(m, at);
+        }
+
+        // For the graph beside a number.
+        ToolStripItem HourChoices(Feed f)
+        {
+            var m = new ToolStripMenuItem("Graphs show");
+            foreach (int each in new[] { 1, 6, 24 })
+            {
+                int hours = each;
+                ToolStripMenuItem row = null;
+                row = Entry(hours == 1 ? "The last hour" : "The last " + hours + " hours", delegate
+                {
+                    dock.SetHours(f, hours);
+                    foreach (ToolStripMenuItem x in m.DropDownItems) x.Checked = x == row;   // the menu stays open
+                }, dock.HoursOf(f.Key) == hours);
+                m.DropDownItems.Add(row);
+            }
+            return m;
         }
 
         // Open windows first, each with the slot a click would put it in, then the
@@ -748,7 +767,7 @@ namespace WindowDock
             m.Items.Add(Entry("Show apps that aren't open", ToggleClosed, s.ShowClosed));
             m.Items.Add(Entry("Show a preview when you point at a button", delegate { s.Previews = !s.Previews; dock.Save(); }, s.Previews));
             m.Items.Add(Entry("Numbers from other apps...", () => Later(ShowNumbersMenu), false));
-            if (dock.AnyTasks) m.Items.Add(Entry("Show the list of tasks from other apps", () => dock.SetTasks(!s.ShowTasks), s.ShowTasks));
+            if (dock.AnyTasks) m.Items.Add(Entry("Keep the list of tasks in the side panel", () => dock.SetTasks(!s.KeepTasks), s.KeepTasks));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Entry("Side panel pushes the browsers over", () => Change(() => s.SideFloats = false), !s.SideFloats));
             m.Items.Add(Entry("Side panel floats on top", () => Change(() => s.SideFloats = true), s.SideFloats));

@@ -103,10 +103,11 @@ namespace WindowDock
         public bool HoldTerminals { get; set; }   // a terminal goes to Hold when it is minimised
         public bool ShowClosed { get; set; }      // buttons for apps that are not open
         public bool Previews { get; set; }
-        public bool ShowTasks { get; set; }       // a window with the tasks that other apps send
+        public bool KeepTasks { get; set; }       // the tasks that other apps send in a window of their own too, where they can be ticked off
         public List<string> HiddenNumbers { get; set; }   // from other apps, as "app/label"
         public List<string> SeenAlerts { get; set; }      // from other apps, as "app/id", newest first
         public Dictionary<string, string> Views { get; set; }   // the view chosen for an app without a button
+        public Dictionary<string, int> GraphHours { get; set; } // how far back the graphs of an app's numbers go, if not an hour
 
         public Settings()
         {
@@ -116,11 +117,12 @@ namespace WindowDock
             HiddenNumbers = new List<string>();
             SeenAlerts = new List<string>();
             Views = new Dictionary<string, string>();
+            GraphHours = new Dictionary<string, int>();
             SideFraction = 0.22;
             TopFraction = 0.3;
             Split = 0.5;
             BigShare = 0.65;
-            HoldTerminals = Previews = ShowTasks = true;
+            HoldTerminals = Previews = true;
         }
 
         public static Settings Load(string path)
@@ -135,8 +137,10 @@ namespace WindowDock
                 if (s.HiddenNumbers == null) s.HiddenNumbers = new List<string>();
                 if (s.SeenAlerts == null) s.SeenAlerts = new List<string>();
                 if (s.Views == null) s.Views = new Dictionary<string, string>();
+                if (s.GraphHours == null) s.GraphHours = new Dictionary<string, int>();
                 s.SideFraction = Layout.Clamp(s.SideFraction, 0.08, 0.6);
                 s.BigShare = Layout.Clamp(s.BigShare, 0.55, 0.85);
+                if (!s.KeepTasks) s.Items.RemoveAll(i => i.Tasks);   // it was there by itself in an older version
                 foreach (Item i in s.Items) i.Share = Layout.Clamp(i.Share, 0.1, 10);
                 foreach (Item i in s.Items.Concat(s.Past)) i.Class = Matching.StableClass(i.Class);   // older versions saved more of it
                 s.TopFraction = Layout.Clamp(s.TopFraction, Layout.TopMin, 0.7);
