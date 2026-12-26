@@ -93,7 +93,11 @@ namespace WindowDock
                 var start = new DateTime(2000, 1, 1);
                 List<Reading> all = Values.Select((v, n) => new { v, n }).Where(x => x.v != null).Select(x => new Reading(start.AddSeconds(x.n), x.v.Value)).ToList();
                 double least = all.Min(r => r.Value), most = all.Max(r => r.Value), span = most - least;
-                var g = new Graph { From = start, To = start.AddSeconds(Values.Count - 1), Range = From, Extremes = To, Middle = Math.Round(least, 2).ToString("#,0.##") + " to " + Math.Round(most, 2).ToString("#,0.##") };
+                var g = new Graph { From = start, To = start.AddSeconds(Values.Count - 1), Range = From, Extremes = To };
+                // As many decimals as it takes to tell the two apart: 5,984 to 6,067, but 0.501 to 0.513.
+                int places = span > 0 ? Math.Max(Math.Max(Math.Abs(least), Math.Abs(most)) < 100 ? 1 : 0, Math.Min(5, 1 - (int)Math.Floor(Math.Log10(span)))) : 2;
+                string form = "#,0." + new string('#', places);
+                g.Middle = Math.Round(least, places).ToString(form) + " to " + Math.Round(most, places).ToString(form);
                 // Changes that are small next to the values themselves would hardly show above zero.
                 bool small = least > 0 && span < most / 2 || most < 0 && span < -least / 2;
                 g.Low = small ? least - span / 8 : Math.Min(0, least);
