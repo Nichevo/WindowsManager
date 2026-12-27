@@ -13,6 +13,7 @@ You need Windows 10 or 11 (64-bit). The compiler and .NET Framework 4.8 come wit
 ## Slots
 
 - **Left** and **Right** show one window at a time. Several apps can share a slot, and you can flick between them.
+- The row of five small pictures at the start of the bar shares the screen between Left and Right: Left fills the screen, Left bigger, even, Right bigger, Right fills the screen. Click a full one again to put everything back.
 - **Side** and **Top** are panels that can show several windows at once. Drag an edge to resize them, and drag buttons on the bar to change the order.
 - **Hold** is not a place on the screen. Its windows wait out of sight, and open where they were when you click their name.
 

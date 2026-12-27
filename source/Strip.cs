@@ -1061,10 +1061,13 @@ namespace WindowDock
             using (var small = new Font("Segoe UI", S(10), GraphicsUnit.Pixel))
             using (var sign = new Font("Segoe UI", S(20), GraphicsUnit.Pixel))
             {
-                Rectangle sw = top ? box(60, 26) : box(26, 60);
-                DrawSwitch(g, new Rectangle(sw.Left, sw.Top, S(20), S(26)), Slot.Left, "Left panel bigger");
-                DrawSwitch(g, new Rectangle(sw.Left + S(20), sw.Top, S(20), S(26)), null, "Left and Right even");
-                DrawSwitch(g, new Rectangle(sw.Left + S(40), sw.Top, S(20), S(26)), Slot.Right, "Right panel bigger");
+                // From one end to the other: who gets how much of the screen.
+                Rectangle sw = top ? box(66, 26) : box(26, 66);
+                for (int at = 0; at < 5; at++)
+                {
+                    var r = Rectangle.FromLTRB(sw.Left + sw.Width * at / 5, sw.Top, sw.Left + sw.Width * (at + 1) / 5, sw.Bottom);
+                    DrawSwitch(g, r, at < 2 ? Slot.Left : at > 2 ? Slot.Right : (Slot?)null, at % 4 == 0);
+                }
                 p += S(top ? 70 : 34);
 
                 int n = 0, held = 0;
@@ -1254,19 +1257,30 @@ namespace WindowDock
             }
         }
 
-        // One position of the size switch: a small picture of the two panels.
-        void DrawSwitch(Graphics g, Rectangle r, Slot? slot, string tipText)
+        // One position of the size switch: a small picture of the two panels, or of one that fills the screen.
+        void DrawSwitch(Graphics g, Rectangle r, Slot? slot, bool fill)
         {
             Glow(g, r);
-            bool on = dock.Favours(slot);
-            int w = S(15), h = S(11), x = r.Left + (r.Width - w) / 2, y = r.Top + (r.Height - h) / 2;
-            int cut = slot == null ? w / 2 : slot == Slot.Left ? w * 2 / 3 : w / 3;
+            bool on = fill ? dock.IsFull(slot.Value) : dock.Settings.Full == null && dock.Favours(slot);
+            int w = S(9), h = S(11), gap = S(1), x = r.Left + (r.Width - w) / 2, y = r.Top + (r.Height - h) / 2;
+            int left = slot == null ? (w - gap) / 2 : slot == Slot.Left ? S(5) : S(3);
             using (var b = new SolidBrush(on ? Accent : Text2))
             {
-                g.FillRectangle(b, x, y, cut - S(1), h);
-                g.FillRectangle(b, x + cut, y, w - cut, h);
+                if (fill) g.FillRectangle(b, x, y, w, h);
+                else
+                {
+                    g.FillRectangle(b, x, y, left, h);
+                    g.FillRectangle(b, x + left + gap, y, w - left - gap, h);
+                }
             }
-            hits.Add(new Hit { Bounds = r, Click = () => dock.Favour(slot), Tip = tipText + " (Ctrl+Alt+B for the one in use)" });
+            string side = slot == null ? null : slot.ToString();
+            hits.Add(new Hit
+            {
+                Bounds = r,
+                Click = () => { if (fill) dock.ToggleFull(slot.Value); else dock.Favour(slot); },
+                Tip = fill ? (on ? "Put everything back" : side + " fills the screen") + " (Ctrl+Alt+F for the one in use)"
+                    : (slot == null ? "Left and Right even" : side + " bigger") + " (Ctrl+Alt+B for the one in use)"
+            });
         }
 
         void DrawItem(Graphics g, Item i, Font f, Rectangle r, int number, bool named)

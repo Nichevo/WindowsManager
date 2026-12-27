@@ -563,6 +563,7 @@ namespace WindowDock
         // Gives Left or Right more room; null makes them even.
         public void Favour(Slot? slot)
         {
+            if (Settings.Full != null) PutBack();
             Settings.Split = slot == Slot.Left ? Settings.BigShare : slot == Slot.Right ? 1 - Settings.BigShare : 0.5;
             Save();
             Arrange();
