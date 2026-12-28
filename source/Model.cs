@@ -42,6 +42,8 @@ namespace WindowDock
 
         public string Card { get; set; }      // the dock's own window with one view of an app, as "app/id"
 
+        public string Id { get; set; }        // names the file with its icon
+
         public Item() { Share = 1; }
 
         [ScriptIgnore] public bool IsOwn { get { return Tasks || Card != null; } }   // made by the dock itself
@@ -57,6 +59,8 @@ namespace WindowDock
         [ScriptIgnore] public int LeastHeight;    // or as short as its part of the side panel
         [ScriptIgnore] public Rectangle PlacedAt; // where the window ended up when last put in its slot
         [ScriptIgnore] public Bitmap Icon;
+        [ScriptIgnore] public int Looks;          // how many more times to look soon whether its icon and name have changed
+        [ScriptIgnore] public DateTime NextLook;
         [ScriptIgnore] public bool Alert;         // wants attention, and has not been looked at since
         [ScriptIgnore] public int Unread;         // messages, if the title says how many
         [ScriptIgnore] public string News;        // what happened to a held window while it was out of sight
@@ -245,6 +249,76 @@ namespace WindowDock
                 Thread.Sleep(Wait);
             }
         }
+    }
+
+    // The icons of docked apps as small files, so that an app that isn't open still has its own.
+    public class Icons
+    {
+        readonly string dir;
+
+        public Icons(string dir) { this.dir = dir; }
+
+        string PathOf(Item i) { return Path.Combine(dir, i.Id + ".png"); }
+
+        // True if it is another icon than before.
+        public bool Keep(Item i)
+        {
+            try
+            {
+                byte[] png;
+                using (var into = new MemoryStream())
+                {
+                    i.Icon.Save(into, System.Drawing.Imaging.ImageFormat.Png);
+                    png = into.ToArray();
+                }
+                if (!Known(i)) i.Id = Guid.NewGuid().ToString("N").Substring(0, 12);
+                string path = PathOf(i);
+                if (File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(png)) return false;
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(path, png);
+                return true;
+            }
+            catch (IOException e) { Faults.Note(e); }
+            catch (UnauthorizedAccessException e) { Faults.Note(e); }
+            catch (System.Runtime.InteropServices.ExternalException e) { Faults.Note(e); }   // what a picture throws
+            return false;
+        }
+
+        public Bitmap Find(Item i)
+        {
+            try
+            {
+                if (!Known(i) || !File.Exists(PathOf(i))) return null;
+                using (var from = new MemoryStream(File.ReadAllBytes(PathOf(i))))
+                using (var b = new Bitmap(from)) return new Bitmap(b);   // a copy, as the other needs the file for as long as it is there
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (ArgumentException) { return null; }   // cut off
+        }
+
+        public void Drop(Item i)
+        {
+            try { if (Known(i)) File.Delete(PathOf(i)); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        // Deletes those of apps that the dock no longer remembers.
+        public void Tidy(IEnumerable<Item> known)
+        {
+            if (!Directory.Exists(dir)) return;
+            var ids = new HashSet<string>(known.Where(Known).Select(i => i.Id));
+            try
+            {
+                foreach (string path in Directory.GetFiles(dir, "*.png"))
+                    if (!ids.Contains(Path.GetFileNameWithoutExtension(path))) File.Delete(path);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        static bool Known(Item i) { return Regex.IsMatch(i.Id ?? "", "^[0-9a-f]{12}$"); }
     }
 
     // Faults that nobody expected, in a small file, so that they leave a trace.
@@ -646,17 +720,46 @@ namespace WindowDock
                 && string.Equals(i.Profile ?? "", w.Profile ?? "", StringComparison.OrdinalIgnoreCase);
         }
 
+        // What to call an app: after itself rather than after what is open in it, if its title tells them
+        // apart. product is what its program says it belongs to.
+        public static string NameOf(string exe, string title, string product)
+        {
+            string name = IsBrowserWindow(exe, title) ? ExeName(exe) : IsBrowser(exe) ? Page(title) : title ?? "", end = Regex.Replace(Ending(title), @"\s+v?\d[\d.]*$", "");
+            if (end != "" && new[] { ExeName(exe), product }.Any(n => string.Equals(end, n, StringComparison.OrdinalIgnoreCase))) name = end;
+            Match said = Regex.Match(name, @"^([^\s:][^:]{2,30}[^\s:]):\s");   // "App: what it is for"
+            if (said.Success) name = said.Groups[1].Value;
+            if (name == "msedge") name = "Edge";
+            return name.Length == 0 ? name : char.ToUpper(name[0]) + name.Substring(1);
+        }
+
+        // One or two letters to know an app by when it has no icon: "Music Player" and "MusicPlayer" are both MP.
+        public static string Initials(string name)
+        {
+            MatchCollection all = Regex.Matches(name ?? "", @"\p{Lu}(?=\p{Ll})|(?<![\p{L}\p{N}])[\p{L}\p{N}]");
+            string s = string.Concat(all.Cast<Match>().Take(2).Select(m => m.Value));
+            return s.ToUpperInvariant();
+        }
+
+        static readonly string[] Runtimes = { "python", "pythonw", "node", "java", "javaw", "electron", "applicationframehost" };
+
+        // Programs that run the apps of others, so their own icon and name say nothing.
+        public static bool IsRuntime(string exe) { return Runtimes.Contains(ExeName(exe).ToLowerInvariant()); }
+
+        // Whether two entries are windows of one app, and so most likely have the same icon.
+        public static bool SameApp(Item a, Item b)
+        {
+            return SameProgram(a.Exe, b.Exe) && string.Equals(a.Profile ?? "", b.Profile ?? "", StringComparison.OrdinalIgnoreCase)
+                && (string.IsNullOrEmpty(a.Profile) && !IsRuntime(a.Exe) || FirstWord(a.Name) == FirstWord(b.Name));
+        }
+
+        static string FirstWord(string name) { return Regex.Match(name ?? "", @"[\p{L}\p{N}]+").Value.ToLowerInvariant(); }
+
         public static Item FromWindow(WindowInfo w, Slot slot)
         {
-            bool browser = IsBrowserWindow(w.Exe, w.Title);
-            string name = browser ? ExeName(w.Exe) : IsBrowser(w.Exe) ? Page(w.Title) : w.Title;
-            if (string.Equals(Ending(w.Title), ExeName(w.Exe), StringComparison.OrdinalIgnoreCase)) name = Ending(w.Title);
-            if (name == "msedge") name = "Edge";
-            if (name.Length > 0) name = char.ToUpper(name[0]) + name.Substring(1);
             return new Item
             {
-                Name = name, Exe = w.Exe, Class = StableClass(w.Class), Title = w.Title, Profile = w.Profile ?? "", Slot = slot,
-                AnyTitle = browser || !string.IsNullOrEmpty(w.Profile)
+                Name = NameOf(w.Exe, w.Title, ""), Exe = w.Exe, Class = StableClass(w.Class), Title = w.Title, Profile = w.Profile ?? "", Slot = slot,
+                AnyTitle = IsBrowserWindow(w.Exe, w.Title) || !string.IsNullOrEmpty(w.Profile)
             };
         }
 

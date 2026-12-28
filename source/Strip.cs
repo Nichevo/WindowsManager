@@ -797,7 +797,7 @@ namespace WindowDock
             {
                 Item i = each;
                 ToolStripMenuItem row = Entry(Short(i.Name) + Goes(i.Slot), delegate { m.Close(); dock.BringBack(i); }, false);
-                row.Image = i.Icon ?? Native.WindowIcon(IntPtr.Zero, i.Exe);
+                row.Image = i.Icon;
                 row.DropDownItems.Add(Entry("Bring back", () => dock.BringBack(i), false));
                 row.DropDownItems.Add(Entry("Forget", () => dock.Forget(i), false));
                 m.Items.Add(row);
@@ -1343,17 +1343,44 @@ namespace WindowDock
             if (i.Visible) using (var b = new SolidBrush(Accent)) g.FillRectangle(b, r.Left, r.Top + S(8), S(3), r.Height - S(16));
             int size = Math.Min(S(28), Math.Min(r.Width * 4 / 5, r.Height - S(4)));
             var at = new Rectangle(r.Left + (r.Width - size) / 2, named ? r.Top + S(5) : r.Top + (r.Height - size) / 2, size, size);
-            float opacity = !i.Running ? 0.25f : i.Visible ? 1f : 0.6f;
+            float opacity = !i.Running ? 0.45f : i.Visible ? 1f : 0.7f;
             if (i.Icon != null)
                 using (var a = new System.Drawing.Imaging.ImageAttributes())
                 {
                     a.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = opacity });
                     g.DrawImage(i.Icon, at, 0, 0, i.Icon.Width, i.Icon.Height, GraphicsUnit.Pixel, a);
                 }
-            else using (var b = new SolidBrush(Color.FromArgb((int)(255 * opacity), Accent))) g.FillEllipse(b, at);
+            else DrawInitials(g, i.Name, at, opacity);
             if (named) Write(g, i.Name, f, i.Visible ? Text1 : Text2, new Rectangle(r.Left + S(3), r.Top + S(35), r.Width - S(4), S(16)));
             if (i.WantsYou) DrawAlert(g, new Rectangle(at.Right - S(6), at.Top - S(3), S(11), S(11)));
             AddItem(i, r, number);
+        }
+
+        static readonly Color[] Tiles =
+        {
+            Color.FromArgb(62, 120, 196), Color.FromArgb(128, 98, 200), Color.FromArgb(180, 88, 146), Color.FromArgb(36, 140, 134),
+            Color.FromArgb(98, 138, 54), Color.FromArgb(170, 114, 34), Color.FromArgb(84, 114, 142), Color.FromArgb(172, 94, 66)
+        };
+
+        // For an app without an icon. The same name always gets the same colour.
+        void DrawInitials(Graphics g, string name, Rectangle at, float opacity)
+        {
+            Color c = Tiles[(name ?? "").Sum(x => x) % Tiles.Length];
+            int round = Math.Max(2, at.Width / 4);
+            using (var path = new GraphicsPath())
+            using (var b = new SolidBrush(Color.FromArgb((int)(255 * opacity), c)))
+            using (var ink = new SolidBrush(Color.FromArgb((int)(255 * Math.Min(1, opacity + 0.25f)), Color.White)))
+            using (var f = new Font("Segoe UI", at.Width * 0.44f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var middle = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip })
+            {
+                path.AddArc(at.Left, at.Top, round, round, 180, 90);
+                path.AddArc(at.Right - round, at.Top, round, round, 270, 90);
+                path.AddArc(at.Right - round, at.Bottom - round, round, round, 0, 90);
+                path.AddArc(at.Left, at.Bottom - round, round, round, 90, 90);
+                path.CloseFigure();
+                g.FillPath(b, path);
+                g.DrawString(Matching.Initials(name), f, ink, at, middle);
+            }
         }
 
         void AddItem(Item i, Rectangle r, int number)

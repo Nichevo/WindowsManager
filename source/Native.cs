@@ -476,6 +476,18 @@ namespace WindowDock
 
         public static void StopPicture(IntPtr t) { if (t != IntPtr.Zero) DwmUnregisterThumbnail(t); }
 
+        static readonly Dictionary<string, string> products = new Dictionary<string, string>();
+
+        // What a program says it belongs to, as in the details of its file.
+        public static string Product(string exe)
+        {
+            string name;
+            if (products.TryGetValue(exe ?? "", out name)) return name;
+            try { name = System.Diagnostics.FileVersionInfo.GetVersionInfo(exe).ProductName; }
+            catch (Exception) { }   // not there, or not for us to read
+            return products[exe ?? ""] = (name ?? "").Trim();
+        }
+
         public static Bitmap WindowIcon(IntPtr h, string exe)
         {
             IntPtr icon = IntPtr.Zero;
@@ -495,6 +507,20 @@ namespace WindowDock
             }
             catch (Exception) { }
             return null;
+        }
+
+        // The same but for some smoothing.
+        public static bool SamePicture(Bitmap a, Bitmap b)
+        {
+            if (a == null || b == null || a.Size != b.Size) return false;
+            long off = 0;
+            for (int y = 0; y < a.Height; y++)
+                for (int x = 0; x < a.Width; x++)
+                {
+                    Color c = a.GetPixel(x, y), d = b.GetPixel(x, y);
+                    off += Math.Abs(c.A - d.A) + Math.Abs(c.R * c.A - d.R * d.A) / 255 + Math.Abs(c.G * c.A - d.G * d.A) / 255 + Math.Abs(c.B * c.A - d.B * d.A) / 255;
+                }
+            return off <= 8L * a.Width * a.Height;
         }
 
         public static void MakeDpiAware()

@@ -153,7 +153,8 @@ An app without a window can send views too. They show when you point at its name
 ## Less clutter
 
 - Right-click a button and choose "Taskbar and Alt+Tab" to say where Windows itself lists that window: in both, in Alt+Tab only, or in neither. The menu does the same for every docked window. An icon that is pinned to the taskbar stays there until you unpin it.
-- Apps that aren't open are tucked away. Click "2 not open" near the end of the bar to show or hide them.
+- Apps that aren't open are tucked away. Click "2 not open" near the end of the bar to show or hide them. Each keeps its own icon, and one that has none shows its initials.
+- A button is called after its app, not after what was open in it. Right-click it and choose "Rename..." to give it a name of your own.
 
 ## Keyboard shortcuts
 
@@ -174,7 +175,7 @@ All of these use Ctrl+Alt.
 
 - Windows in Hold are hidden from the taskbar and from Alt+Tab. When you quit the dock, it puts them back on the taskbar. If it was ended by force, start it again to get them back.
 - Windows won't let the dock move apps that run as administrator, such as Task Manager. Choose "Restart as administrator" in the menu if you want to dock those.
-- Settings are saved in `%APPDATA%\WindowDock`. They include window titles and program paths, so don't share or commit them. The version before the last change is kept beside them as `settings.json.last`, and the dock uses that one if the file can't be read.
+- Settings are saved in `%APPDATA%\WindowDock`. They include window titles and program paths, so don't share or commit them. The version before the last change is kept beside them as `settings.json.last`, and the dock uses that one if the file can't be read. The folder `icons` there holds the icons of the apps in the dock.
 - Faults that nobody expected go to `errors.log` in the same folder, which stays under 200 KB. The menu says so when there was one since the dock started.
 - When you quit the dock, the popups it had hidden show again, so you can always reach them. When you start it again, it hides them again.
 - To put a new version in place without that, rename the `WindowDock.exe` that is running, put the new one there and run `WindowDock.exe --replace`. It takes over from the copy that is running, and what was hidden stays hidden.

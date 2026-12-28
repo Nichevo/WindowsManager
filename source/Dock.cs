@@ -14,13 +14,14 @@ namespace WindowDock
         public readonly Settings Settings;
         public readonly Feeds Feeds;
         readonly string settingsPath, hiddenPath, pastPath, openedPath;
+        readonly Icons icons;
         readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
         readonly Dictionary<uint, string> exes = new Dictionary<uint, string>();
         readonly Dictionary<uint, string> profiles = new Dictionary<uint, string>();
         readonly Dictionary<uint, bool> locked = new Dictionary<uint, bool>();
         readonly HashSet<IntPtr> takenOut = new HashSet<IntPtr>();   // windows the user removed from the dock, not to be put back by itself
         DateTime quietUntil;   // ignore state changes the dock itself just caused
-        DateTime nextLook, nextTabs, nextPast = DateTime.UtcNow.AddMinutes(10);
+        DateTime nextLook, nextTabs, nextTidy, nextPast = DateTime.UtcNow.AddMinutes(10);
         IntPtr dragging;
         Rectangle dragStart;
         Point dragFrom;        // where the mouse was then
@@ -47,6 +48,7 @@ namespace WindowDock
             openedPath = Path.Combine(dir, "opened.txt");
             Feeds.LoadPast(pastPath, DateTime.UtcNow);
             Settings = Settings.Load(settingsPath);
+            icons = new Icons(Path.Combine(dir, "icons"));
             RecoverHidden();
         }
 
@@ -178,6 +180,7 @@ namespace WindowDock
                     continue;
                 }
                 KeepTab(i);
+                changed |= LookAgain(i);
                 int unread = Matching.Unread(Native.Title(i.Hwnd));
                 if (unread > i.Unread && !i.Alert && front != i.Hwnd) changed = i.Alert = true;
                 i.Unread = unread;
@@ -238,6 +241,11 @@ namespace WindowDock
             changed |= Look();
             changed |= ReadFeeds();
             changed |= KeepTasks() | KeepCards();
+            if (DateTime.UtcNow > nextTidy)
+            {
+                nextTidy = DateTime.UtcNow.AddMinutes(10);
+                changed |= TidyClosed();
+            }
             LookAtFull(desktop ? front : IntPtr.Zero);
             if (relayout) Arrange();
             if (changed) Changed();
@@ -283,9 +291,86 @@ namespace WindowDock
             i.TabTries = 3;
             if (Native.Resizable(w.Hwnd)) i.OwnHeight = 0;
             else if (i.OwnHeight == 0 && w.Shown) i.OwnHeight = Native.FrameRect(w.Hwnd).Height;
-            Bitmap icon = Native.WindowIcon(w.Hwnd, w.Exe);
-            if (icon != null) i.Icon = icon;
+            if (i.Icon == null) i.Icon = icons.Find(i);   // better than what a window can have at first
+            if (i.Icon == null) updated |= FindIcon(i);
+            i.Looks = 3;
+            i.NextLook = DateTime.UtcNow.AddSeconds(3);
             if (updated) Save();
+        }
+
+        // Terminals in Hold have no icon on the bar, and those that close leave it.
+        bool FindIcon(Item i)
+        {
+            Bitmap icon = Native.WindowIcon(i.Hwnd, i.Exe);
+            if (icon == null) return false;
+            // The icon of a program that only runs the app says nothing, so its initials are better.
+            if ((Matching.IsRuntime(i.Exe) || !string.IsNullOrEmpty(i.Profile)) && Native.SamePicture(icon, Native.WindowIcon(IntPtr.Zero, i.Exe))) icon = null;
+            Bitmap was = i.Icon;
+            i.Icon = icon;
+            // Its windows that aren't open may have borrowed the icon.
+            if (was != null) foreach (Item o in Settings.Items.Concat(Settings.Past).Where(o => o.Icon == was)) o.Icon = icon;
+            if (icon == null)
+            {
+                icons.Drop(i);
+                return was != null;
+            }
+            return !Matching.IsTerminal(i.Class) && icons.Keep(i);
+        }
+
+        // An app can get its icon and its title some time after its window. A page in Edge has a globe until then.
+        bool LookAgain(Item i)
+        {
+            if (i.IsOwn || DateTime.UtcNow < i.NextLook || Native.IsHungAppWindow(i.Hwnd)) return false;
+            bool early = i.Looks > 0;
+            if (early) i.Looks--;
+            i.NextLook = DateTime.UtcNow.AddSeconds(early ? 20 : 600);
+            bool changed = FindIcon(i);
+            if (early) changed |= NameIt(i, Native.Title(i.Hwnd));
+            if (changed) Save();
+            return changed;
+        }
+
+        // A button is called after its app, unless the user chose another name for it.
+        bool NameIt(Item i, string title)
+        {
+            if (i.Named || i.IsOwn || Matching.IsTerminal(i.Class)) return false;
+            string name = Matching.NameOf(i.Exe, title, Native.Product(i.Exe));
+            if (name == "" || Regex.IsMatch(i.Name ?? "", "^" + Regex.Escape(name) + @"( \d+)?$")) return false;
+            i.Name = FreeName(name, i);
+            return true;
+        }
+
+        string FreeName(string name, Item mine)
+        {
+            string free = name;
+            for (int n = 2; Settings.Items.Any(x => x != mine && x.Name == free); n++) free = name + " " + n;
+            return free;
+        }
+
+        // Apps that aren't open keep a name and an icon to know them by.
+        bool TidyClosed()
+        {
+            // An update can leave a button behind for a window of the version before, which can't come back.
+            List<Item> gone = Settings.Items.Where(i => !i.Running && !i.IsOwn && !i.IsHeldTerminal && !File.Exists(i.Exe)
+                && Settings.Items.Any(o => o.Running && o.Exe != i.Exe && Matching.SamePath(o.Exe, i.Exe) && Matching.SameKind(o, i))).ToList();
+            foreach (Item i in gone)
+            {
+                Settings.Items.Remove(i);
+                Settings.Remember(i);
+            }
+            bool changed = gone.Count > 0;
+            foreach (Item i in Settings.Items.Where(i => !i.Running).ToArray()) changed |= NameIt(i, i.Title);
+            Item[] bare = Settings.Items.Concat(Settings.Past).Where(i => i.Icon == null && !i.IsOwn && !Matching.IsTerminal(i.Class)).ToArray();
+            foreach (Item i in bare) i.Icon = icons.Find(i);
+            foreach (Item i in bare.Where(i => i.Icon == null))
+            {
+                Item kin = Settings.Items.FirstOrDefault(o => o.Icon != null && !o.IsOwn && Matching.SameApp(o, i));
+                i.Icon = kin != null ? kin.Icon : Matching.IsRuntime(i.Exe) || !string.IsNullOrEmpty(i.Profile) ? null : Native.WindowIcon(IntPtr.Zero, i.Exe);
+            }
+            changed |= bare.Any(i => i.Icon != null);
+            icons.Tidy(Settings.Items.Concat(Settings.Past));
+            if (changed) Save();
+            return changed;
         }
 
         static void Unbind(Item i)
@@ -313,9 +398,8 @@ namespace WindowDock
             if (i != null) Settings.Past.Remove(i); else i = Matching.FromWindow(w, slot);
             i.Title = w.Title;
             if (Settings.OffTaskbar && !i.OffTaskbar) { i.OffTaskbar = true; i.AltTab = Settings.AltTab; }
-            string name = i.Name;
-            int same = Settings.Items.Count(x => x.Name == name || x.Name.StartsWith(name + " "));
-            while (same > 0 && Settings.Items.Any(x => x.Name == i.Name)) i.Name = name + " " + ++same;
+            i.Name = FreeName(i.Name, i);
+            NameIt(i, w.Title);
             Settings.Items.Add(i);
             Bind(i, w);
             FitTop(i, slot);
@@ -1190,8 +1274,7 @@ namespace WindowDock
             if (OpenWindows().Any(w => w.Locked && Matching.SamePath(w.Exe, i.Exe))) { ExplainLocked(i.Name); return; }
             Feed from = Feeds.All.FirstOrDefault(f => f.Profile != "" && f.IsFrom(i) && File.Exists(f.Open));
             if (from != null) { Start(i.Name, from.Open, "", "its button, while it wasn't open"); return; }   // a browser alone would not open that page
-            string[] runtimes = { "python", "pythonw", "node", "java", "javaw", "electron", "applicationframehost" };
-            bool standalone = File.Exists(i.Exe) && !runtimes.Contains(Matching.ExeName(i.Exe).ToLowerInvariant())
+            bool standalone = File.Exists(i.Exe) && !Matching.IsRuntime(i.Exe)
                 && (!Matching.IsBrowser(i.Exe) || Matching.IsBrowserWindow(i.Exe, i.Title));
             if (!standalone) { Notice(i.Name + " isn't open. Start it as usual and it will go to its slot."); return; }
             Start(i.Name, i.Exe, "", "its button, while it wasn't open");
