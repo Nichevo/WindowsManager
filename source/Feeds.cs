@@ -151,7 +151,7 @@ namespace WindowDock
         // Whether this is the app's window, for one that is a browser window.
         public bool Meant(string profile, string title)
         {
-            return Profile != "" && string.Equals(Folder(profile), Profile, StringComparison.OrdinalIgnoreCase) && (Title == "" || Matching.SameTitle(title, Title));
+            return Profile != "" && string.Equals(Folder(profile), Profile, StringComparison.OrdinalIgnoreCase) && (Title == "" || Matching.SamePage(title, Title));
         }
 
         // The files are written by other programs, so anything in them can be missing or far too long.

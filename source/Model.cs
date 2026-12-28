@@ -393,6 +393,10 @@ namespace WindowDock
             return x.Length > 2 && x == y;
         }
 
+        // The same for the page in a browser window. Edge adds " - [Guest]" or " - [InPrivate]" to it.
+        public static bool SamePage(string a, string b) { return SameTitle(Page(a), Page(b)); }
+        static string Page(string t) { return Regex.Replace(t ?? "", @"\s-\s\[[^\[\]]+\]$", ""); }
+
         // Many apps title their windows "document - app". This is the part that stays the same.
         static string Ending(string t)
         {
@@ -537,7 +541,7 @@ namespace WindowDock
         public static Item FromWindow(WindowInfo w, Slot slot)
         {
             bool browser = IsBrowserWindow(w.Exe, w.Title);
-            string name = browser ? ExeName(w.Exe) : w.Title;
+            string name = browser ? ExeName(w.Exe) : IsBrowser(w.Exe) ? Page(w.Title) : w.Title;
             if (string.Equals(Ending(w.Title), ExeName(w.Exe), StringComparison.OrdinalIgnoreCase)) name = Ending(w.Title);
             if (name == "msedge") name = "Edge";
             if (name.Length > 0) name = char.ToUpper(name[0]) + name.Substring(1);
@@ -570,6 +574,7 @@ namespace WindowDock
                 (i, w) => Shared(i.Command, w.Command),
                 (i, w) => i.Title == w.Title && (Telling(i.Title) || !i.IsHeldTerminal),
                 (i, w) => SameTitle(i.Title, w.Title) && (Telling(i.Title) || !i.IsHeldTerminal),
+                (i, w) => IsBrowser(i.Exe) && SamePage(i.Title, w.Title),
                 (i, w) => !IsBrowser(i.Exe) && !i.IsHeldTerminal && SameTitle(Ending(i.Title), Ending(w.Title)),
                 (i, w) => i.AnyTitle && IsBrowserWindow(i.Exe, i.Title) == IsBrowserWindow(w.Exe, w.Title)
             };
