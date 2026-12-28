@@ -368,9 +368,10 @@ namespace WindowDock
             string title, doing;
             var notes = new List<Note>();
             if (hot == null || !Describe(hot, out title, out doing, notes)) { EndPreview(); return; }
-            Graph past = hot.Number == null ? null : dock.Feeds.GraphOf(hot.Feed, hot.Number, DateTime.UtcNow, dock.HoursOf(hot.Feed));
+            View drawn = hot.Number == null ? null : dock.Feeds.PictureOf(hot.Feed, hot.Number);
+            Graph past = hot.Number == null || drawn != null ? null : dock.Feeds.GraphOf(hot.Feed, hot.Number, DateTime.UtcNow, dock.HoursOf(hot.Feed));
             Feed from = ViewsAt(hot);
-            View view = from == null ? null : dock.ViewOf(from, hot.Item);
+            View view = from == null ? drawn : dock.ViewOf(from, hot.Item);
             IntPtr of = hot.Item == null ? IntPtr.Zero : hot.Item.Hwnd;
             if (hot.Item != null && hot.Item.Card != null)   // the same as in its window
             {

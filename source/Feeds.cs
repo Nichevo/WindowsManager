@@ -19,6 +19,7 @@ namespace WindowDock
         public string Level { get; set; }    // ok, warn or bad, or up or down for prices
         public string Detail { get; set; }
         public View.Curve Graph { get; set; }   // its past, from an app that keeps that itself
+        public string Picture { get; set; }     // a png beside the app's file, shown instead of the graph
     }
 
     public class AppAlert
@@ -117,6 +118,7 @@ namespace WindowDock
         public string App { get; set; }
         public uint Pid { get; set; }          // the process its windows belong to
         public string Profile { get; set; }    // or the --user-data-dir of an app that is a browser window
+        public string Title { get; set; }      // of the window that is meant, when there are more in that folder
         public string Open { get; set; }       // a program or shortcut that brings up its window
         public List<Figure> Numbers { get; set; }
         public List<AppAlert> Alerts { get; set; }
@@ -143,7 +145,13 @@ namespace WindowDock
 
         public bool IsFrom(Item i)
         {
-            return Profile != "" ? string.Equals(Folder(i.Profile), Profile, StringComparison.OrdinalIgnoreCase) : Pid != 0 && i.Pid == Pid;
+            return Profile != "" ? Meant(i.Profile, i.Title) : Pid != 0 && i.Pid == Pid;
+        }
+
+        // Whether this is the app's window, for one that is a browser window.
+        public bool Meant(string profile, string title)
+        {
+            return Profile != "" && string.Equals(Folder(profile), Profile, StringComparison.OrdinalIgnoreCase) && (Title == "" || Matching.SameTitle(title, Title));
         }
 
         // The files are written by other programs, so anything in them can be missing or far too long.
@@ -153,6 +161,7 @@ namespace WindowDock
             Feed f = new JavaScriptSerializer().Deserialize<Feed>(json);
             f.App = Line(f.App, 40);
             f.Profile = Folder(f.Profile);
+            f.Title = Line(f.Title, 120);
             f.Open = Plain(f.Open);
             if (!Regex.IsMatch(f.Open, @"^[A-Za-z]:[\\/][^""<>|]*\.(exe|lnk)$", RegexOptions.IgnoreCase)) f.Open = "";
             f.Numbers = (f.Numbers ?? new List<Figure>()).Where(n => n != null).ToList();
@@ -165,6 +174,7 @@ namespace WindowDock
                 n.Level = Line(n.Level, 8).ToLowerInvariant();
                 n.Detail = Text(n.Detail);
                 n.Graph = Trim(n.Graph);
+                n.Picture = Png(n.Picture);
             }
             f.Numbers = f.Numbers.Where(n => n.Label != "" && n.Value != "").GroupBy(n => n.Label).Select(g => g.First()).Take(12).ToList();
             f.Alerts = (f.Alerts ?? new List<AppAlert>()).Where(a => a != null).Take(20).ToList();
@@ -215,6 +225,9 @@ namespace WindowDock
             if (more > 0) v.Rows.Add(new View.Row { Label = more + " more in " + App, Value = "", Level = "quiet" });
         }
 
+        // The name of a picture beside the file, and nothing that leads elsewhere.
+        static string Png(string s) { return Regex.IsMatch(s ?? "", @"^[^\\/:*?""<>|]+\.png$", RegexOptions.IgnoreCase) ? s : ""; }
+
         static void Trim(View v)
         {
             v.Id = Line(v.Id, 60);
@@ -230,7 +243,7 @@ namespace WindowDock
                 if (r.Share != null) r.Share = r.Share > 0 ? Math.Min(1, r.Share.Value) : 0;
             }
             v.Graph = Trim(v.Graph);
-            v.Picture = Regex.IsMatch(v.Picture ?? "", @"^[^\\/:*?""<>|]+\.png$", RegexOptions.IgnoreCase) ? v.Picture : "";
+            v.Picture = Png(v.Picture);
             if (v.Part == null) return;
             double[] p = v.Part.Select(x => x > 0 ? Math.Min(1, x) : 0).ToArray();
             if (p.Length == 4) { p[2] = Math.Min(p[2], 1 - p[0]); p[3] = Math.Min(p[3], 1 - p[1]); }
@@ -400,6 +413,7 @@ namespace WindowDock
                         f.Written = written;
                         if (f.App == "") f.App = key;
                         foreach (View v in f.Views.Where(v => !v.Picture.StartsWith(key, StringComparison.OrdinalIgnoreCase))) v.Picture = "";   // another app's
+                        foreach (Figure n in f.Numbers.Where(n => !n.Picture.StartsWith(key, StringComparison.OrdinalIgnoreCase))) n.Picture = "";
                         Keep(f);
                         changed = true;
                     }
@@ -503,6 +517,13 @@ namespace WindowDock
         }
 
         static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        // The picture that an app sent to show with a number, or nothing.
+        public View PictureOf(string app, string label)
+        {
+            Figure n = All.Where(f => f.Key == app).SelectMany(f => f.Numbers).FirstOrDefault(x => x.Label == label);
+            return n == null || string.IsNullOrEmpty(n.Picture) || !File.Exists(Path.Combine(Folder, n.Picture)) ? null : new View { Id = "", Name = "", Rows = new List<View.Row>(), Picture = n.Picture };
+        }
 
         // What the app says itself, or else what the dock has seen in the last hours.
         public Graph GraphOf(string app, string label, DateTime now, int hours = 1)

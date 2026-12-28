@@ -774,6 +774,14 @@ namespace WindowDock
             foreach (Item i in Settings.Items) i.Teller = null;
             foreach (Feed f in Feeds.All)
             {
+                if (f.Title != "")
+                    foreach (Item i in Settings.Items.Where(i => (i.AnyTitle || i.Title != f.Title) && f.Meant(i.Profile, i.Running ? Native.Title(i.Hwnd) : i.Title)))
+                    {
+                        // From now on known by this title, so another window of the app never takes its place.
+                        i.Title = f.Title;
+                        i.AnyTitle = false;
+                        Save();
+                    }
                 f.Unseen = f.Alerts.Where(a => !Settings.SeenAlerts.Contains(f.Key + "/" + a.Id)).ToList();
                 // With several windows of an app in the dock, its main one is best, and a strip at the top the last to choose.
                 Item button = Settings.Items.Where(i => i.Running && f.IsFrom(i)).OrderBy(i => i.Slot == Slot.Top).ThenBy(i => i.IsPopup).FirstOrDefault();
@@ -802,7 +810,13 @@ namespace WindowDock
             See(f);
             Item i = f.Button;
             bool docked = i != null && i.Running;
-            if (File.Exists(f.Open) && (f.OpensItself || !docked))
+            WindowInfo open = docked || f.Profile == "" ? null : OpenWindows().FirstOrDefault(w => f.Meant(w.Profile, w.Title));
+            if (open != null)   // though not in the dock, so another one isn't needed
+            {
+                if (Native.IsIconic(open.Hwnd)) Native.ShowWindow(open.Hwnd, Native.SW_RESTORE);
+                Native.SetForegroundWindow(open.Hwnd);
+            }
+            else if (File.Exists(f.Open) && (f.OpensItself || !docked))
             {
                 Native.AllowSetForegroundWindow(-1);   // the copy that is running may come to the front
                 Start(f.App, f.Open, "", why);
@@ -1117,6 +1131,8 @@ namespace WindowDock
         {
             if (i.IsOwn) { Notice(i.Tasks ? "No app has sent its tasks lately." : "The app that sends this isn't running."); return; }
             if (OpenWindows().Any(w => w.Locked && Matching.SamePath(w.Exe, i.Exe))) { ExplainLocked(i.Name); return; }
+            Feed from = Feeds.All.FirstOrDefault(f => f.Profile != "" && f.IsFrom(i) && File.Exists(f.Open));
+            if (from != null) { Start(i.Name, from.Open, "", "its button, while it wasn't open"); return; }   // a browser alone would not open that page
             string[] runtimes = { "python", "pythonw", "node", "java", "javaw", "electron", "applicationframehost" };
             bool standalone = File.Exists(i.Exe) && !runtimes.Contains(Matching.ExeName(i.Exe).ToLowerInvariant())
                 && (!Matching.IsBrowser(i.Exe) || Matching.IsBrowserWindow(i.Exe, i.Title));

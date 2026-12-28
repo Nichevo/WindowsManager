@@ -75,8 +75,9 @@ The dock measures nothing itself. It shows what each program keeps in a small fi
 | `app` | The name shown above the numbers |
 | `pid` | The process that the app's windows belong to, so the red dot goes on its button. If several are docked, it goes on the main one rather than on one in a panel |
 | `profile` | Instead of `pid`, for an app that is a browser window: its `--user-data-dir` folder |
-| `open` | Full path of a program or shortcut that brings up the app's window. A click on a number or an alert runs it, or goes to the docked window if there is no `open`. With `profile` it runs only when that window isn't open |
-| `numbers` | `label` has room for 4 characters and `value` for 9. `name` and `detail` show when you point at it. `level` is "ok", "warn" (yellow) or "bad" (red), or for prices "up" (green) or "down" (red). `graph`, as in a view (see "Views from other apps"), is for an app that keeps the past itself. It then shows instead of what the dock remembers |
+| `title` | With `profile`, when more windows use that folder: the title of the one that is meant. Its button in the dock then never takes another of them |
+| `open` | Full path of a program or shortcut that brings up the app's window. A click on a number or an alert runs it, or goes to the docked window if there is no `open`. With `profile` it runs only when that window isn't open, and a click on its button in the dock runs it then too |
+| `numbers` | `label` has room for 4 characters and `value` for 9. `name` and `detail` show when you point at it. `level` is "ok", "warn" (yellow) or "bad" (red), or for prices "up" (green) or "down" (red). `graph`, as in a view (see "Views from other apps"), is for an app that keeps the past itself. It then shows instead of what the dock remembers. `picture`, also as in a view, is a PNG to show in place of the graph |
 | `alerts` | What the user hasn't dealt with yet, newest first. An alert keeps the same `id` for as long as it lasts |
 
 All fields are optional. A program that writes such a file should:
