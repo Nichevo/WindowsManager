@@ -444,7 +444,8 @@ namespace WindowDock
                 {
                     List<Reading> old = Thin(past[k].Where(r => now - r.At > Fine));
                     foreach (Reading r in old) r.Rough = true;
-                    past[k] = old.Concat(past[k].Where(r => now - r.At <= Fine)).ToList();
+                    old.AddRange(past[k].Where(r => now - r.At <= Fine));
+                    if (old.Count > 0) past[k] = old; else past.Remove(k);   // nothing is left of one in words, once it is an hour old
                 }
             }
             changed |= next.Count != All.Count;

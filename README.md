@@ -174,7 +174,8 @@ All of these use Ctrl+Alt.
 
 - Windows in Hold are hidden from the taskbar and from Alt+Tab. When you quit the dock, it puts them back on the taskbar. If it was ended by force, start it again to get them back.
 - Windows won't let the dock move apps that run as administrator, such as Task Manager. Choose "Restart as administrator" in the menu if you want to dock those.
-- Settings are saved in `%APPDATA%\WindowDock`. They include window titles and program paths, so don't share or commit them.
+- Settings are saved in `%APPDATA%\WindowDock`. They include window titles and program paths, so don't share or commit them. The version before the last change is kept beside them as `settings.json.last`, and the dock uses that one if the file can't be read.
+- Faults that nobody expected go to `errors.log` in the same folder, which stays under 200 KB. The menu says so when there was one since the dock started.
 - When you quit the dock, the popups it had hidden show again, so you can always reach them. When you start it again, it hides them again.
 - To put a new version in place without that, rename the `WindowDock.exe` that is running, put the new one there and run `WindowDock.exe --replace`. It takes over from the copy that is running, and what was hidden stays hidden.
 - If a program opens when you didn't expect it, look in `%APPDATA%\WindowDock\opened.txt`. It lists the last 100 things the dock opened, when, and which click did it. It also says when a hidden window showed itself. The dock hides such a window again at once.

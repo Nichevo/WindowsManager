@@ -23,8 +23,19 @@ namespace WindowDock
     {
         public static readonly bool IsAdmin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
 
-        // Asks the copy that is running to make way for this one, without showing the windows it had hidden.
+        public const string Bar = "Window Dock";   // the title of the bar, by which another copy finds it
         public static readonly uint MakeWay = Native.RegisterWindowMessage("WindowDock.MakeWay");
+
+        // Asks the copy that is running to make way for this one, without showing the windows it had hidden.
+        // One message to all windows won't do: Windows leaves out those that belong to another, as the bar does.
+        static void AskToMakeWay()
+        {
+            Native.EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                if (Native.Title(h) == Bar) Native.PostMessage(h, MakeWay, IntPtr.Zero, IntPtr.Zero);
+                return true;
+            }, IntPtr.Zero);
+        }
 
         // After an update or a restart as administrator, waits for the previous copy to finish.
         static bool Acquire(Mutex one)
@@ -40,16 +51,37 @@ namespace WindowDock
             bool first;
             using (var one = new Mutex(true, "WindowDock.SingleInstance", out first))
             {
-                if (!first && args.Contains("--replace")) Native.PostMessage(Native.FindWindow(null, "Window Dock"), MakeWay, IntPtr.Zero, IntPtr.Zero);
+                if (!first && args.Contains("--replace")) AskToMakeWay();
                 if (!first && !((args.Contains("--wait") || args.Contains("--replace")) && Acquire(one))) return;
                 Native.MakeDpiAware();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WindowDock");
                 string feeds = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WindowDock", "feeds");
-                Application.ThreadException += (o, e) => File.AppendAllText(Path.Combine(dir, "errors.log"), DateTime.Now + " " + e.Exception + Environment.NewLine);
+                Faults.Name = Path.Combine(dir, "errors.log");
+                Application.ThreadException += (o, e) => Faults.Note(e.Exception);
+                AppDomain.CurrentDomain.UnhandledException += (o, e) => Faults.Note(e.ExceptionObject as Exception);
                 Application.Run(new Strip(new Dock(dir, feeds)));
             }
+        }
+    }
+
+    // Windows' messages to all windows leave out those that belong to another, as the bar does. This
+    // hidden window belongs to nobody, and passes on what it hears.
+    class Ear : NativeWindow
+    {
+        readonly Action<Message> heard;
+
+        public Ear(Action<Message> heard)
+        {
+            this.heard = heard;
+            CreateHandle(new CreateParams { Caption = "Window Dock ear", Style = unchecked((int)0x80000000), ExStyle = 0x80 });
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            heard(m);
         }
     }
 
@@ -74,7 +106,7 @@ namespace WindowDock
             Text2 = Color.FromArgb(150, 155, 164), Hover = Color.FromArgb(52, 56, 64), Accent = Color.FromArgb(86, 156, 255),
             Good = Color.FromArgb(84, 200, 120), Slow = Color.FromArgb(240, 180, 60), Alarm = Color.FromArgb(240, 82, 72), Faint = Color.FromArgb(100, 105, 114);
 
-        const int WM_HOTKEY = 0x312, WM_DISPLAYCHANGE = 0x7E, WM_MOUSEACTIVATE = 0x21, APPBAR = 0x401;
+        const int WM_HOTKEY = 0x312, WM_DISPLAYCHANGE = 0x7E, WM_SETTINGCHANGE = 0x1A, WM_MOUSEACTIVATE = 0x21, APPBAR = 0x401;
         const uint CTRL_ALT = 0x4003;   // plus no-repeat
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -86,6 +118,7 @@ namespace WindowDock
         readonly NotifyIcon tray = new NotifyIcon { Text = "Window Dock", Visible = true };
         readonly Native.WinEventProc moveHook, openHook;   // held here so they are not garbage collected
         IntPtr foreground, restored, shown;
+        Ear ear;
         readonly uint taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated"), shellHook = Native.RegisterWindowMessage("SHELLHOOK");
         static readonly Slot[] Order = { Slot.Left, Slot.Right, Slot.Side, Slot.Top, Slot.Hold };
         readonly Preview preview = new Preview();
@@ -116,7 +149,7 @@ namespace WindowDock
             TopMost = true;
             DoubleBuffered = true;
             BackColor = Back;
-            Text = "Window Dock";
+            Text = Program.Bar;
             Icon = MakeIcon();
             tray.Icon = Icon;
             tray.MouseUp += delegate { ShowMenu(MainMenu(), Cursor.Position); };
@@ -124,6 +157,7 @@ namespace WindowDock
             openHook = OnOpened;
             dock.Changed += delegate { Invalidate(); if (preview.Open) ShowPreview(); };
             dock.Arranged += delegate { if (!dock.BarBounds.IsEmpty) DropBar(); };
+            dock.DragLost += delegate { follow.Stop(); landing = null; };
             dock.Notice += s => tray.ShowBalloonTip(4000, "Window Dock", s, ToolTipIcon.Info);
             timer.Tick += delegate { dock.Refresh(); };
             hover.Tick += delegate { hover.Interval = 1000; ShowPreview(); ReadWords(); };
@@ -153,8 +187,10 @@ namespace WindowDock
             restored = Native.SetWinEventHook(0x17, 0x17, IntPtr.Zero, openHook, 0, 0, 2);
             shown = Native.SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, openHook, 0, 0, 2);
             Native.RegisterShellHookWindow(Handle);
+            ear = new Ear(Heard);
             dock.Refresh();
             timer.Start();
+            if (dock.Settings.Trouble != null) tray.ShowBalloonTip(10000, "Window Dock", dock.Settings.Trouble, ToolTipIcon.Warning);
             if (dock.Settings.Items.All(i => i.IsOwn)) BeginInvoke(new Action(Choose));
         }
 
@@ -166,6 +202,7 @@ namespace WindowDock
             Native.UnhookWinEvent(restored);
             Native.UnhookWinEvent(shown);
             Native.DeregisterShellHookWindow(Handle);
+            if (ear != null) ear.DestroyHandle();
             EndPreview();
             for (int i = 1; i <= 19; i++) Native.UnregisterHotKey(Handle, i);
             dock.Release(replaced);
@@ -233,7 +270,7 @@ namespace WindowDock
             if (m.Msg == APPBAR && IsHandleCreated)
             {
                 int what = m.WParam.ToInt32();
-                if (what == 1) Later(PlaceBar);
+                if (what == 1) Later(delegate { PlaceBar(); dock.Refit(); });   // another bar, or the taskbar, changed
                 if (what == 2)
                 {
                     // Step out of the way of full-screen video and games.
@@ -248,7 +285,16 @@ namespace WindowDock
                 return;
             }
             base.WndProc(ref m);
-            if (m.Msg == WM_DISPLAYCHANGE) Later(delegate { PlaceBar(); dock.Arrange(); });
+            if (m.Msg == WM_DISPLAYCHANGE) ScreensChanged();
+        }
+
+        void ScreensChanged() { Later(delegate { PlaceBar(); dock.Arrange(); }); }
+
+        // What Windows tells all windows.
+        void Heard(Message m)
+        {
+            if (m.Msg == WM_DISPLAYCHANGE) ScreensChanged();
+            if (m.Msg == WM_SETTINGCHANGE && m.WParam.ToInt64() == 0x2F) Later(dock.Refit);   // the room that all bars leave
             if (m.Msg == (int)taskbarCreated && taskbarCreated != 0) { barred = false; dock.TaskbarRestarted(); Later(PlaceBar); }
         }
 
@@ -299,7 +345,7 @@ namespace WindowDock
         void OnMoveSize(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint thread, uint time)
         {
             if (obj != 0 || h == Handle) return;
-            if (ev == 0x0A) { dock.DragStarted(h); Later(follow.Start); }
+            if (ev == 0x0A) { dock.DragStarted(h, Cursor.Position); Later(follow.Start); }
             else
             {
                 Point p = Cursor.Position;
@@ -829,8 +875,15 @@ namespace WindowDock
             m.Items.Add(Entry("Start with Windows", ToggleStartup, StartsWithWindows()));
             if (!Program.IsAdmin) m.Items.Add(Entry("Restart as administrator", RestartAsAdmin, false));
             m.Items.Add(Entry("Keyboard shortcuts...", Help, false));
+            if (Faults.Last != "") m.Items.Add(Entry("Something went wrong at " + Faults.At.ToShortTimeString() + ": open the list", OpenFaults, false));
             m.Items.Add(Entry("Quit", Close, false));
             return m;
+        }
+
+        static void OpenFaults()
+        {
+            try { Process.Start("notepad.exe", "\"" + Faults.Name + "\""); }
+            catch (Exception) { }
         }
 
         void ToggleClosed()

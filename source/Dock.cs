@@ -23,9 +23,17 @@ namespace WindowDock
         DateTime nextLook, nextTabs, nextPast = DateTime.UtcNow.AddMinutes(10);
         IntPtr dragging;
         Rectangle dragStart;
+        Point dragFrom;        // where the mouse was then
+        bool dragOver;         // it seemed to have ended the last time the dock looked
+        bool unsaved;          // the settings could not be written
+        bool swept;            // "Show desktop" took away the window that filled the screen
+        int emptyLooks;
+        Rectangle placedIn;    // the room there was when the windows were last placed
+        Native.MonitorData lastMonitor;
 
         public event Action Changed = delegate { };
         public event Action Arranged = delegate { };
+        public event Action DragLost = delegate { };
         public event Action<string> Notice = delegate { };
 
         // One folder for what the dock remembers, and one where other apps leave their numbers and alerts.
@@ -42,7 +50,7 @@ namespace WindowDock
             RecoverHidden();
         }
 
-        public void Save() { Settings.Save(settingsPath); }
+        public void Save() { unsaved = !Settings.Save(settingsPath); }
 
         // Where the dock's own bar is, kept clear even if Windows has not yet reserved it.
         public Rectangle BarBounds;
@@ -52,7 +60,7 @@ namespace WindowDock
             get
             {
                 List<Native.MonitorData> all = Native.Monitors();
-                Native.MonitorData m = Pick(all);
+                Native.MonitorData m = lastMonitor = Pick(all) ?? lastMonitor;   // for a moment there can be none, as when the screens wake up
                 if (m.Work.IntersectsWith(BarBounds))
                     m.Work = Settings.BarOnTop
                         ? Rectangle.FromLTRB(m.Work.Left, BarBounds.Bottom, m.Work.Right, m.Work.Bottom)
@@ -66,7 +74,7 @@ namespace WindowDock
         Native.MonitorData Pick(List<Native.MonitorData> all)
         {
             return all.FirstOrDefault(m => m.Device == Settings.Monitor)
-                ?? all.OrderByDescending(m => m.Bounds.Width / (double)m.Bounds.Height).First();
+                ?? all.OrderByDescending(m => m.Bounds.Width / (double)m.Bounds.Height).FirstOrDefault();
         }
 
         public IEnumerable<Item> In(Slot s) { return Settings.Items.Where(i => i.Slot == s); }
@@ -83,24 +91,28 @@ namespace WindowDock
         public List<WindowInfo> OpenWindows()
         {
             var list = new List<WindowInfo>();
+            var live = new HashSet<uint>();
+            List<Rectangle> screens = Native.Monitors().Select(m => m.Bounds).ToList();
             Native.EnumWindows(delegate(IntPtr h, IntPtr l)
             {
-                if (!Native.IsWindowVisible(h) || Native.Cloaked(h) || Native.IsOverlay(h)) return true;
+                if (!Native.IsWindowVisible(h) || Native.Cloaked(h) || Native.IsOverlay(h, screens)) return true;
                 string title = Native.Title(h);
                 if (title.Length == 0) return true;
+                uint pid = Native.Pid(h);
+                live.Add(pid);
+                if (pid == ownPid) return true;
+                string cls = Native.Class(h);
+                if (cls == "Progman" || cls == "WorkerW" || cls.StartsWith("Shell_") || cls == "Windows.UI.Core.CoreWindow") return true;
                 WindowInfo w = Describe(h, title);
-                if (w.Pid == ownPid) return true;
-                if (w.Class == "Progman" || w.Class == "WorkerW" || w.Class.StartsWith("Shell_") || w.Class == "Windows.UI.Core.CoreWindow") return true;
                 if (!Native.IsIconic(h))
                 {
                     Rectangle r = Native.OuterRect(h);
                     if (r.Width < 60 || r.Height < 40) return true;
                 }
-                if (Matching.KeptOffScreen(w.Class, !Native.IsIconic(h) && Native.IsToolWindow(h), Native.OuterRect(h), Native.Monitors().Select(m => m.Bounds))) return true;
+                if (Matching.KeptOffScreen(w.Class, !Native.IsIconic(h) && Native.IsToolWindow(h), Native.OuterRect(h), screens)) return true;
                 list.Add(w);
                 return true;
             }, IntPtr.Zero);
-            var live = new HashSet<uint>(list.Select(w => w.Pid));
             foreach (uint p in exes.Keys.Where(p => !live.Contains(p)).ToArray()) { exes.Remove(p); profiles.Remove(p); locked.Remove(p); }
             return list;
         }
@@ -132,8 +144,17 @@ namespace WindowDock
         // windows the user minimised or restored without going through the dock.
         public void Refresh()
         {
-            if (dragging != IntPtr.Zero) return;
             bool changed = false, relayout = false;
+            if (dragging != IntPtr.Zero)
+            {
+                bool still = Native.Dragged(dragging);
+                if (still || !dragOver) { dragOver = !still; return; }
+                dragging = IntPtr.Zero;   // its end was never reported, as when the window closed meanwhile
+                DragLost();
+                relayout = true;
+            }
+            if (unsaved) Save();
+            relayout |= Monitor.Work != placedIn;   // another bar came, went or changed its size
             if (DateTime.UtcNow > nextTabs)   // in case Windows put a button back
             {
                 nextTabs = DateTime.UtcNow.AddSeconds(30);
@@ -146,6 +167,7 @@ namespace WindowDock
             }
             IntPtr front = Native.GetForegroundWindow();
             bool desktop = front == IntPtr.Zero || Native.Class(front) == "WorkerW" || Native.Class(front) == "Progman";   // "Show desktop" minimised everything
+            var opened = new List<Item>();
             foreach (Item i in Settings.Items.Where(i => i.Running).ToArray())
             {
                 if (!Native.IsWindow(i.Hwnd) || Native.Pid(i.Hwnd) != i.Pid)
@@ -173,10 +195,12 @@ namespace WindowDock
                 if (now && i.Visible) relayout |= Drifted(i);
                 if (now == i.Visible) continue;
                 changed = true;
-                if (now) { Show(i, true); continue; }
+                if (now) { opened.Add(i); continue; }
                 i.Visible = false;
                 relayout = true;
             }
+            Show(opened, true);
+            opened.Clear();
 
             List<Item> waiting = Settings.Items.Where(i => !i.Running || (!i.Visible && !i.HiddenByUs && !Native.IsWindowVisible(i.Hwnd))).Concat(Settings.HeldBefore).ToList();
             if (waiting.Count > 0 || Settings.HoldTerminals)
@@ -197,8 +221,9 @@ namespace WindowDock
                     bool away = pair.Key.Away && same;   // hidden when the dock closed, so it is again when the dock is back
                     pair.Key.Away = false;
                     if (away) { HideWindow(pair.Key); Save(); }
-                    else if (pair.Value.Shown) Show(pair.Key, true);
+                    else if (pair.Value.Shown) opened.Add(pair.Key);
                 }
+                Show(opened, true);
                 foreach (Item i in Settings.Items.Where(i => i.IsHeldTerminal && !i.Running && !i.Ended).ToArray())
                 {
                     Settings.RememberHeld(i);
@@ -213,7 +238,7 @@ namespace WindowDock
             changed |= Look();
             changed |= ReadFeeds();
             changed |= KeepTasks() | KeepCards();
-            EndEmptyFull();
+            LookAtFull(desktop ? front : IntPtr.Zero);
             if (relayout) Arrange();
             if (changed) Changed();
         }
@@ -231,7 +256,7 @@ namespace WindowDock
         // and then. When one changes height alone in Top, the slot follows it.
         bool Drifted(Item i)
         {
-            if (i.Floating || !Native.Frameless(i.Hwnd) || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None) return false;
+            if (i.Floating || !Native.Frameless(i.Hwnd) || Native.MouseDown()) return false;
             Rectangle now = Native.FrameRect(i.Hwnd);
             if (now == i.PlacedAt) return false;
             if (now.Height != i.PlacedAt.Height)
@@ -245,6 +270,7 @@ namespace WindowDock
 
         void Bind(Item i, WindowInfo w)
         {
+            if (i.Owned && i.Hwnd != w.Hwnd) Native.TakeOwner(i.Hwnd);   // the one before is still there, out of sight
             i.Hwnd = w.Hwnd;
             i.LeastWidth = i.LeastHeight = 0;
             i.Pid = w.Pid;
@@ -287,8 +313,9 @@ namespace WindowDock
             if (i != null) Settings.Past.Remove(i); else i = Matching.FromWindow(w, slot);
             i.Title = w.Title;
             if (Settings.OffTaskbar && !i.OffTaskbar) { i.OffTaskbar = true; i.AltTab = Settings.AltTab; }
-            int same = Settings.Items.Count(x => x.Name == i.Name || x.Name.StartsWith(i.Name + " "));
-            if (same > 0) i.Name += " " + (same + 1);
+            string name = i.Name;
+            int same = Settings.Items.Count(x => x.Name == name || x.Name.StartsWith(name + " "));
+            while (same > 0 && Settings.Items.Any(x => x.Name == i.Name)) i.Name = name + " " + ++same;
             Settings.Items.Add(i);
             Bind(i, w);
             FitTop(i, slot);
@@ -466,30 +493,42 @@ namespace WindowDock
 
         // Puts a window in its slot. Unless it goes alongside, whatever was
         // there is hidden, so a slot shows one thing at a time.
-        public void Show(Item i, bool alongside)
+        public void Show(Item i, bool alongside) { Show(new List<Item> { i }, alongside); }
+
+        // The same for several, which are then placed all at once.
+        void Show(List<Item> items, bool alongside)
         {
-            if (!Reachable(i)) return;
-            if (i.Slot == Slot.Hold) { Open(i); return; }
-            Quiet();
-            // They count as gone from here on, but stay up until this window covers them.
-            Item[] leaving = alongside && Layout.IsPanel(i.Slot) ? new Item[0]
-                : In(i.Slot).Where(o => o != i && o.Visible && !o.Floating && Reachable(o)).ToArray();
-            foreach (Item o in leaving) o.Visible = false;
-            if (Settings.Full != null && !Layout.IsPanel(i.Slot) && i.Slot != Settings.Full)
+            List<Item> coming = new List<Item>(), leaving = new List<Item>();
+            foreach (Item i in items)
             {
-                aside.RemoveAll(o => o.Slot == i.Slot);   // this one takes the place of what was there
-                PutBack();
+                if (!Reachable(i)) continue;
+                if (i.Slot == Slot.Hold) { Open(i); continue; }
+                Quiet();
+                // They count as gone from here on, but stay up until this window covers them.
+                if (!alongside || !Layout.IsPanel(i.Slot))
+                    foreach (Item o in In(i.Slot).Where(o => o != i && o.Visible && !o.Floating && Reachable(o)))
+                    {
+                        o.Visible = false;
+                        leaving.Add(o);
+                    }
+                if (Settings.Full != null && !Layout.IsPanel(i.Slot) && i.Slot != Settings.Full)
+                {
+                    aside.RemoveAll(o => o.Slot == i.Slot);   // this one takes the place of what was there
+                    PutBack();
+                }
+                i.Floating = false;
+                i.Visible = true;
+                if (Native.IsZoomed(i.Hwnd)) Native.ShowWindow(i.Hwnd, Native.SW_RESTORE);
+                else if (!OnScreen(i.Hwnd)) Native.ShowWindow(i.Hwnd, Native.SW_SHOWNOACTIVATE);
+                i.HiddenByUs = i.Away = false;
+                coming.Add(i);
             }
-            i.Floating = false;
-            i.Visible = true;
-            if (Native.IsZoomed(i.Hwnd)) Native.ShowWindow(i.Hwnd, Native.SW_RESTORE);
-            else if (!OnScreen(i.Hwnd)) Native.ShowWindow(i.Hwnd, Native.SW_SHOWNOACTIVATE);
-            i.HiddenByUs = i.Away = false;
+            if (coming.Count == 0) return;
             SaveHidden();
-            if (i.IsOwn) Save();
+            if (coming.Any(i => i.IsOwn)) Save();
             Arrange();
-            Raise(i);
-            foreach (Item o in leaving) HideWindow(o);
+            foreach (Item i in coming.Where(i => i.Visible)) Raise(i);
+            foreach (Item o in leaving.Where(o => !o.Visible)) HideWindow(o);
         }
 
         // The user opened a window without the dock, from the taskbar or with Alt+Tab.
@@ -618,7 +657,7 @@ namespace WindowDock
                 List<Item> back = panel.Where(i => i.Running && i.WasShown).ToList();
                 if (back.Count == 0) back = panel.Where(i => i.Running).Take(1).ToList();
                 if (back.Count == 0) Notice("Nothing in the " + slot + " slot is open yet.");
-                foreach (Item i in back) Show(i, true);
+                Show(back, true);
             }
             Changed();
         }
@@ -1061,11 +1100,16 @@ namespace WindowDock
 
         public void SetOffTaskbar(Item i, bool off, bool altTab)
         {
+            SetTab(i, off, altTab);
+            Save();
+        }
+
+        void SetTab(Item i, bool off, bool altTab)
+        {
             i.OffTaskbar = off;
             i.AltTab = off && altTab;
             i.TabTries = 3;
             if (i.Running) KeepTab(i);
-            Save();
         }
 
         // For every docked window, and those added later.
@@ -1073,7 +1117,8 @@ namespace WindowDock
         {
             Settings.OffTaskbar = off;
             Settings.AltTab = off && altTab;
-            foreach (Item i in Settings.Items) SetOffTaskbar(i, off, altTab);
+            foreach (Item i in Settings.Items) SetTab(i, off, altTab);
+            Save();
         }
 
         // Explorer restarted, and puts every window on its new taskbar in the next moments.
@@ -1120,10 +1165,22 @@ namespace WindowDock
             if (Settings.Full != null && !Placed(Settings.Full.Value).Any()) PutBack();
         }
 
+        // The same without a click on the dock. "Show desktop" takes that window away as well, but it
+        // comes back with the rest, so nothing else should show meanwhile. Windows then has the desktop
+        // above the windows, rather than behind them as when only this one was minimised.
+        void LookAtFull(IntPtr desktop)
+        {
+            List<Item> here = Settings.Full == null ? new List<Item>() : In(Settings.Full.Value).Where(i => i.Running).ToList();
+            if (Settings.Full == null || here.Any(InPlace)) { swept = false; emptyLooks = 0; return; }
+            if (desktop != IntPtr.Zero && here.Any(i => Native.IsAbove(desktop, i.Hwnd))) swept = true;
+            if (here.Count > 0 && (swept || ++emptyLooks < 2)) return;   // it may still be on its way
+            PutBack();
+        }
+
         void PutBack()
         {
             Settings.Full = null;
-            foreach (Item i in aside.Where(i => i.Running && !i.Visible && i.Slot != Slot.Hold)) Show(i, true);
+            Show(aside.Where(i => i.Running && !i.Visible && i.Slot != Slot.Hold).ToList(), true);
             aside.Clear();
         }
 
@@ -1197,6 +1254,7 @@ namespace WindowDock
         {
             Quiet();
             Native.MonitorData mon = Monitor;
+            placedIn = mon.Work;
             int before = Limits();
             PlaceAll(mon);
             // Some windows will not go as small as their part of
@@ -1204,6 +1262,9 @@ namespace WindowDock
             if (Limits() != before) PlaceAll(mon);
             Arranged();
         }
+
+        // After a change of the room there is, as when another program puts a bar at the edge of the screen.
+        public void Refit() { if (dragging == IntPtr.Zero && Monitor.Work != placedIn) Arrange(); }
 
         // How far down the bar must start to leave room for a Top slot that runs over it.
         public int BarDrop
@@ -1272,7 +1333,13 @@ namespace WindowDock
 
         // ---- dragging with the mouse ----
 
-        public void DragStarted(IntPtr h) { dragging = h; dragStart = Native.FrameRect(h); }
+        public void DragStarted(IntPtr h, Point cursor)
+        {
+            dragging = h;
+            dragStart = Native.FrameRect(h);
+            dragFrom = cursor;
+            dragOver = false;
+        }
 
         // When the window was dropped on the bar, onBar is the slot there and before the button it goes in front of.
         public void DragEnded(IntPtr h, Point cursor, bool shift, Slot? onBar, Item before)
@@ -1282,7 +1349,9 @@ namespace WindowDock
             if (!known || !Native.IsWindow(h)) return;
             Native.MonitorData mon = Monitor;
             Item i = Settings.Items.FirstOrDefault(x => x.Hwnd == h);
-            if (onBar != null && (i == null || Native.FrameRect(h).Size == dragStart.Size))
+            Rectangle now = Native.FrameRect(h);
+            bool pulled = Layout.Pulled(dragStart, now, dragFrom, cursor);   // at an edge, to change its size
+            if (onBar != null && (i == null || !pulled))
             {
                 if (i == null) DockWindow(h, onBar.Value);
                 i = Settings.Items.FirstOrDefault(x => x.Hwnd == h);
@@ -1308,9 +1377,8 @@ namespace WindowDock
                 if (shift && mon.Work.Contains(cursor)) DockWindow(h, Layout.SlotAt(mon.Work, Settings, Shown(), cursor));
                 return;
             }
-            Rectangle now = Native.FrameRect(h);
             if (now == dragStart || Native.IsZoomed(h) || i.Floating && !mon.Work.Contains(cursor)) return;
-            if (now.Width != dragStart.Width || now.Height != dragStart.Height)
+            if (pulled)
             {
                 List<Slot> shown = Shown();
                 bool leftEdge = Math.Abs(now.Left - dragStart.Left) > Math.Abs(now.Right - dragStart.Right);
@@ -1385,17 +1453,22 @@ namespace WindowDock
 
         void SaveHidden()
         {
-            string[] lines = Settings.Items.Where(i => i.Running && i.HiddenByUs).Select(i => i.Hwnd.ToInt64() + " " + i.Pid).ToArray();
-            if (lines.Length == 0) { File.Delete(hiddenPath); return; }
-            File.WriteAllLines(hiddenPath, lines);
+            string[] lines = Settings.Items.Where(i => i.Running && i.HiddenByUs).Select(i => i.Hwnd.ToInt64() + " " + i.Pid + Environment.NewLine).ToArray();
+            if (lines.Length > 0) { Kept.Write(hiddenPath, string.Concat(lines), false); return; }
+            try { File.Delete(hiddenPath); }
+            catch (IOException) { }   // then the windows in it are looked at once more at the next start, which does no harm
+            catch (UnauthorizedAccessException) { }
         }
 
         void RecoverHidden()
         {
             if (!File.Exists(hiddenPath)) return;
-            foreach (string line in File.ReadAllLines(hiddenPath))
+            string all;
+            try { all = Kept.Read(hiddenPath); }
+            catch (Exception e) { Faults.Note(e); return; }
+            foreach (string line in all.Split('\n'))
             {
-                string[] p = line.Split(new[] { ' ' });
+                string[] p = line.Trim().Split(' ');
                 long h; uint pid;
                 if (p.Length != 2 || !long.TryParse(p[0], out h) || !uint.TryParse(p[1], out pid)) continue;
                 IntPtr hwnd = new IntPtr(h);

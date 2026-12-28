@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace WindowDock
@@ -126,12 +127,31 @@ namespace WindowDock
             HoldTerminals = Previews = true;
         }
 
+        [ScriptIgnore] public string Trouble;   // what the user should know about how they were read
+
         public static Settings Load(string path)
         {
-            if (!File.Exists(path)) return new Settings();
+            bool any = File.Exists(path), older = File.Exists(path + Kept.Older);
+            if (!any && !older) return new Settings();
+            Settings s = any ? Read(path) : null;
+            if (s != null) return s;
+            // Keep the unreadable file, so nothing is lost.
+            if (any)
+                try { File.Copy(path, path + ".bad", true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            s = older ? Read(path + Kept.Older) : null;
+            if (s != null) s.Trouble = "The dock's settings could not be read, so it uses the ones from just before the last change.";
+            return s ?? new Settings { Trouble = "The dock's settings could not be read, so it starts without them. The file is kept as settings.json.bad." };
+        }
+
+        // Null if it can't be made sense of.
+        static Settings Read(string path)
+        {
             try
             {
-                var s = new JavaScriptSerializer().Deserialize<Settings>(File.ReadAllText(path)) ?? new Settings();
+                var s = new JavaScriptSerializer().Deserialize<Settings>(Kept.Read(path));
+                if (s == null) return null;
                 if (s.Items == null) s.Items = new List<Item>();
                 if (s.Past == null) s.Past = new List<Item>();
                 if (s.HeldBefore == null) s.HeldBefore = new List<Item>();
@@ -148,11 +168,10 @@ namespace WindowDock
                 s.Split = Layout.Clamp(s.Split, 0.1, 0.9);
                 return s;
             }
-            catch (Exception)
+            catch (Exception e)
             {
-                // Keep the unreadable file so nothing is lost, and start fresh.
-                File.Copy(path, path + ".bad", true);
-                return new Settings();
+                Faults.Note(e);
+                return null;
             }
         }
 
@@ -180,12 +199,85 @@ namespace WindowDock
             HeldBefore.RemoveAll(h => Matching.Shared(h.Command, i.Command) || Matching.Telling(i.Title) && Matching.SameTitle(h.Title, i.Title));
         }
 
-        public void Save(string path)
+        // False if it didn't work, as when another program has the file.
+        public bool Save(string path) { return Kept.Write(path, new JavaScriptSerializer().Serialize(this), true); }
+    }
+
+    // Files that a virus scanner or a backup may be reading just now. That takes a moment, so it is worth a few tries.
+    public static class Kept
+    {
+        public const string Older = ".last";   // added to the name of the version before
+        const int Tries = 5, Wait = 40;
+
+        public static string Read(string path)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, new JavaScriptSerializer().Serialize(this));
-            if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+            for (int n = 1; ; n++)
+                try
+                {
+                    using (var from = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var text = new StreamReader(from, Encoding.UTF8)) return text.ReadToEnd();
+                }
+                catch (IOException) { if (n == Tries) throw; Thread.Sleep(Wait); }
+                catch (UnauthorizedAccessException) { if (n == Tries) throw; Thread.Sleep(Wait); }
+        }
+
+        // Written beside it first, so there is always a whole file. The version before can stay as well.
+        public static bool Write(string path, string text, bool older)
+        {
+            for (int n = 1; ; n++)
+            {
+                Exception fault;
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    using (var to = new FileStream(path + ".tmp", FileMode.Create, FileAccess.Write))
+                    {
+                        byte[] all = new UTF8Encoding(false).GetBytes(text);
+                        to.Write(all, 0, all.Length);
+                        to.Flush(true);   // onto the disk, in case the power goes
+                    }
+                    if (File.Exists(path)) File.Replace(path + ".tmp", path, older ? path + Older : null); else File.Move(path + ".tmp", path);
+                    return true;
+                }
+                catch (IOException e) { fault = e; }
+                catch (UnauthorizedAccessException e) { fault = e; }
+                if (n == Tries) { Faults.Note(fault); return false; }
+                Thread.Sleep(Wait);
+            }
+        }
+    }
+
+    // Faults that nobody expected, in a small file, so that they leave a trace.
+    public static class Faults
+    {
+        const int Most = 200000;
+        static readonly object door = new object();
+        static readonly Dictionary<string, DateTime> noted = new Dictionary<string, DateTime>();
+        public static string Name;       // of that file; without one they are only counted
+        public static string Last = "";  // what went wrong last, since the start
+        public static DateTime At;
+
+        public static void Note(Exception e)
+        {
+            if (e == null) return;
+            lock (door)
+            {
+                Last = e.Message;
+                At = DateTime.Now;
+                string kind = e.GetType().Name + e.StackTrace;
+                DateTime before;
+                if (noted.TryGetValue(kind, out before) && At - before < TimeSpan.FromHours(1) && At >= before) return;   // the same over and over
+                noted[kind] = At;
+                if (Name == null) return;
+                try
+                {
+                    var f = new FileInfo(Name);
+                    if (f.Exists && f.Length > Most) { string all = File.ReadAllText(Name); File.WriteAllText(Name, all.Substring(all.Length / 2)); }
+                    File.AppendAllText(Name, At.ToString("yyyy-MM-dd HH:mm:ss") + " " + e + Environment.NewLine + Environment.NewLine);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
     }
 
@@ -312,6 +404,22 @@ namespace WindowDock
             items[n].Share = Clamp(items[n].Share + by, least, both - least);
             items[n + 1].Share = both - items[n].Share;
         }
+
+        // Whether the user pulled at an edge of a window, rather than moved it. Windows gives a window
+        // another size too when it is dropped at the edge of the screen, but then no edge stays under
+        // the mouse. down and up are where the mouse was at the start and the end.
+        public static bool Pulled(Rectangle from, Rectangle to, Point down, Point up)
+        {
+            const int Still = 3;
+            bool left = Math.Abs(to.Left - from.Left) > Still, right = Math.Abs(to.Right - from.Right) > Still;
+            bool top = Math.Abs(to.Top - from.Top) > Still, bottom = Math.Abs(to.Bottom - from.Bottom) > Still;
+            if (left && right || top && bottom) return false;
+            return left && Held(from.Left, to.Left, down.X, up.X) || right && Held(from.Right, to.Right, down.X, up.X)
+                || top && Held(from.Top, to.Top, down.Y, up.Y) || bottom && Held(from.Bottom, to.Bottom, down.Y, up.Y);
+        }
+
+        // An edge lags behind a quick mouse, and stops where the window can't get smaller.
+        static bool Held(int from, int to, int down, int up) { return Math.Abs(down - from) <= 16 || Math.Abs(up - to) <= 60; }
 
         // The user resized a docked window sideways: move the divider nearest the edge they dragged.
         public static bool DragEdge(Rectangle work, Settings s, ICollection<Slot> shown, int from, int to, int near)

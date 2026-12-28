@@ -44,6 +44,14 @@ namespace WindowDock
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        struct THREAD_INFO
+        {
+            public int cbSize, flags;
+            public IntPtr active, focus, capture, menuOwner, moveSize, caret;
+            public RECT rcCaret;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         struct THUMBNAIL
         {
             public int dwFlags;
@@ -101,6 +109,8 @@ namespace WindowDock
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref THREAD_INFO info);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
         [DllImport("user32.dll", EntryPoint = "GetWindowLong")] static extern int GetWindowLong32(IntPtr h, int i);
         [DllImport("user32.dll", EntryPoint = "GetClassLongPtr")] static extern IntPtr GetClassLongPtr64(IntPtr h, int i);
@@ -166,11 +176,11 @@ namespace WindowDock
 
         // Small app popups can look the same as system overlays, except that
         // overlays cover a whole screen.
-        public static bool IsOverlay(IntPtr h)
+        public static bool IsOverlay(IntPtr h, IEnumerable<Rectangle> screens)
         {
             if (!IsNoActivateTool(h)) return false;
             Rectangle r = OuterRect(h);
-            foreach (MonitorData m in Monitors()) if (r.Contains(m.Bounds)) return true;
+            foreach (Rectangle s in screens) if (r.Contains(s)) return true;
             return false;
         }
 
@@ -288,6 +298,26 @@ namespace WindowDock
         }
 
         public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
+
+        // Whether the first of two windows is in front of the other one.
+        public static bool IsAbove(IntPtr h, IntPtr other)
+        {
+            for (int n = 0; h != IntPtr.Zero && n < 10000; n++, h = GetWindow(h, 2)) if (h == other) return n > 0;
+            return false;
+        }
+
+        public static bool MouseDown() { return GetAsyncKeyState(1) < 0 || GetAsyncKeyState(2) < 0; }
+
+        // Whether the user is moving this window or changing its size, with the mouse or the keys.
+        public static bool Dragged(IntPtr h)
+        {
+            if (!IsWindow(h)) return false;
+            if (MouseDown()) return true;
+            uint pid;
+            var info = new THREAD_INFO();
+            info.cbSize = Marshal.SizeOf(typeof(THREAD_INFO));
+            return GetGUIThreadInfo(GetWindowThreadProcessId(h, out pid), ref info) && (info.flags & 2) != 0;
+        }
 
         public static Rectangle OuterRect(IntPtr h) { RECT r; GetWindowRect(h, out r); return r.ToRectangle(); }
 
