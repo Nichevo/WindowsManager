@@ -153,6 +153,7 @@ An app without a window can send views too. They show when you point at its name
 ## Less clutter
 
 - Right-click a button and choose "Taskbar and Alt+Tab" to say where Windows itself lists that window: in both, in Alt+Tab only, or in neither. The menu does the same for every docked window. An icon that is pinned to the taskbar stays there until you unpin it.
+- While a video or game fills the screen, the bar stays under it, also when you use another screen meanwhile.
 - Apps that aren't open are tucked away. Click "2 not open" near the end of the bar to show or hide them. Each keeps its own icon, and one that has none shows its initials.
 - A button is called after its app, not after what was open in it. Right-click it and choose "Rename..." to give it a name of your own.
 

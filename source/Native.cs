@@ -184,6 +184,47 @@ namespace WindowDock
             return false;
         }
 
+        // The window of a video or game that fills this screen, if that is what the user sees there. One stays in view
+        // while the user works on another screen, and when something small shows on top of it.
+        public static IntPtr FullScreen(Rectangle screen, uint own)
+        {
+            IntPtr front = GetAncestor(GetForegroundWindow(), 2), found = IntPtr.Zero;
+            if (front != IntPtr.Zero && IsWindowVisible(front) && !IsIconic(front) && Pid(front) != own && !IsShell(front))
+            {
+                if (Fills(front, screen)) return front;
+                if (!Extra(front) && On(front, screen)) return IntPtr.Zero;
+            }
+            EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                if (!IsWindowVisible(h) || IsIconic(h) || Extra(h) || Pid(h) == own || Cloaked(h) || IsShell(h) || !On(h, screen)) return true;
+                if (Fills(h, screen)) found = h;
+                return false;   // the first one is what the user sees
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        // What floats over other windows, such as a popup or an overlay.
+        static bool Extra(IntPtr h) { return (Ex(h) & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | 0x20)) != 0; }
+
+        static bool IsShell(IntPtr h)
+        {
+            string c = Class(h);
+            return c == "Progman" || c == "WorkerW" || c.StartsWith("Shell_") || c == "Windows.UI.Core.CoreWindow" || c == "XamlExplorerHostIslandWindow";
+        }
+
+        // A maximised window has a caption, and can stick out a little.
+        public static bool Fills(IntPtr h, Rectangle screen)
+        {
+            return OuterRect(h).Contains(screen) && !(IsZoomed(h) && (Style(h) & WS_CAPTION) == WS_CAPTION);
+        }
+
+        // Not one on the next screen whose edge sticks out.
+        static bool On(IntPtr h, Rectangle screen)
+        {
+            Rectangle r = Rectangle.Intersect(OuterRect(h), screen);
+            return r.Width > 20 && r.Height > 20;
+        }
+
         public static bool IsToolWindow(IntPtr h) { return (Ex(h) & WS_EX_TOOLWINDOW) != 0; }
 
         // Whether Windows gives this window a button on its taskbar.

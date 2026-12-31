@@ -16,6 +16,7 @@ namespace WindowDock
         readonly string settingsPath, hiddenPath, pastPath, openedPath;
         readonly Icons icons;
         readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
+        bool asked = true;   // what comes to the front now, the user asked for
         readonly Dictionary<uint, string> exes = new Dictionary<uint, string>();
         readonly Dictionary<uint, string> profiles = new Dictionary<uint, string>();
         readonly Dictionary<uint, bool> locked = new Dictionary<uint, bool>();
@@ -35,6 +36,7 @@ namespace WindowDock
         public event Action Changed = delegate { };
         public event Action Arranged = delegate { };
         public event Action DragLost = delegate { };
+        public event Action CoverChanged = delegate { };
         public event Action<string> Notice = delegate { };
 
         // One folder for what the dock remembers, and one where other apps leave their numbers and alerts.
@@ -156,6 +158,7 @@ namespace WindowDock
                 relayout = true;
             }
             if (unsaved) Save();
+            LookForVideo();   // before anything is brought forward
             relayout |= Monitor.Work != placedIn;   // another bar came, went or changed its size
             if (DateTime.UtcNow > nextTabs)   // in case Windows put a button back
             {
@@ -202,7 +205,9 @@ namespace WindowDock
                 i.Visible = false;
                 relayout = true;
             }
+            asked = false;
             Show(opened, true);
+            asked = true;
             opened.Clear();
 
             List<Item> waiting = Settings.Items.Where(i => !i.Running || (!i.Visible && !i.HiddenByUs && !Native.IsWindowVisible(i.Hwnd))).Concat(Settings.HeldBefore).ToList();
@@ -226,7 +231,9 @@ namespace WindowDock
                     if (away) { HideWindow(pair.Key); Save(); }
                     else if (pair.Value.Shown) opened.Add(pair.Key);
                 }
+                asked = false;
                 Show(opened, true);
+                asked = true;
                 foreach (Item i in Settings.Items.Where(i => i.IsHeldTerminal && !i.Running && !i.Ended).ToArray())
                 {
                     Settings.RememberHeld(i);
@@ -264,7 +271,7 @@ namespace WindowDock
         // and then. When one changes height alone in Top, the slot follows it.
         bool Drifted(Item i)
         {
-            if (i.Floating || !Native.Frameless(i.Hwnd) || Native.MouseDown()) return false;
+            if (i.Floating || !Native.Frameless(i.Hwnd) || Native.MouseDown() || Native.Fills(i.Hwnd, Monitor.Bounds)) return false;
             Rectangle now = Native.FrameRect(i.Hwnd);
             if (now == i.PlacedAt) return false;
             if (now.Height != i.PlacedAt.Height)
@@ -626,6 +633,7 @@ namespace WindowDock
             Feed told = !front ? null : Feeds.All.FirstOrDefault(f => f.Unseen.Count > 0 && (f.Button == null ? f.Pid != 0 && f.Pid == Native.Pid(h)
                 : f.Button == seen && !(f.IsApart && (h == seen.Hwnd || Native.GetAncestor(h, 3) == seen.Hwnd))));
             if (told != null) { See(told); Changed(); }
+            LookForVideo();
             Item i = Settings.Items.FirstOrDefault(x => x.Running && x.Hwnd == h);
             if (i == null || i.Visible || !OnScreen(h)) return;
             if (i.HiddenByUs && !front) return;   // it only showed itself
@@ -1308,12 +1316,35 @@ namespace WindowDock
         bool Reachable(Item i) { return i.Running && Native.IsWindow(i.Hwnd) && !Native.IsHungAppWindow(i.Hwnd); }
         void Quiet() { quietUntil = DateTime.UtcNow.AddMilliseconds(900); }
 
+        // While a video or game fills the screen, the bar and what the dock keeps on top stay under it. Windows
+        // reports one too, but takes that back when any other window comes to the front, also on another screen.
+        public bool Covered { get { return Video != IntPtr.Zero; } }
+        public IntPtr Video { get; private set; }
+
+        public void LookForVideo()
+        {
+            IntPtr video = Native.FullScreen(Monitor.Bounds, ownPid);
+            bool now = video != IntPtr.Zero;
+            if (now)
+                foreach (Item i in Settings.Items.Where(i => i.RaisedByUs && i.Running && i.Hwnd != video))
+                {
+                    i.RaisedByUs = false;
+                    Native.SetWindowPos(i.Hwnd, new IntPtr(1), 0, 0, 0, 0, Alone(i));   // at the back
+                }
+            bool before = Covered;
+            Video = video;
+            if (now == before) return;
+            if (!now && Settings.SideFloats) foreach (Item i in Placed(Slot.Side).Where(i => i.Visible)) Raise(i);
+            CoverChanged();
+        }
+
         // Bring forward without taking the keyboard away from what the user is typing in.
         void Raise(Item i)
         {
             uint flags = Alone(i);
             bool own = Native.TopMost(i.Hwnd) && !i.RaisedByUs;
             if (own) return;
+            if (Covered && !asked) return;   // it opened by itself during a video
             bool floats = i.Slot == Slot.Side && Settings.SideFloats;
             if (!floats && !i.RaisedByUs && Native.GetForegroundWindow() == i.Hwnd) return;   // already in front
             Native.SetWindowPos(i.Hwnd, Native.TOPMOST, 0, 0, 0, 0, flags);

@@ -157,9 +157,10 @@ namespace WindowDock
             openHook = OnOpened;
             dock.Changed += delegate { Invalidate(); if (preview.Open) ShowPreview(); };
             dock.Arranged += delegate { if (!dock.BarBounds.IsEmpty) DropBar(); };
+            dock.CoverChanged += StepAside;
             dock.DragLost += delegate { follow.Stop(); landing = null; };
             dock.Notice += s => tray.ShowBalloonTip(4000, "Window Dock", s, ToolTipIcon.Info);
-            timer.Tick += delegate { dock.Refresh(); };
+            timer.Tick += delegate { dock.Refresh(); if (dock.Covered && Native.IsAbove(Handle, dock.Video)) StepAside(); };
             hover.Tick += delegate { hover.Interval = 1000; ShowPreview(); ReadWords(); };
             follow.Tick += delegate
             {
@@ -271,11 +272,7 @@ namespace WindowDock
             {
                 int what = m.WParam.ToInt32();
                 if (what == 1) Later(delegate { PlaceBar(); dock.Refit(); });   // another bar, or the taskbar, changed
-                if (what == 2)
-                {
-                    // Step out of the way of full-screen video and games.
-                    if (m.LParam != IntPtr.Zero) { TopMost = false; SendToBack(); } else TopMost = true;
-                }
+                if (what == 2) Later(dock.LookForVideo);   // something went full screen, or no longer is
                 return;
             }
             if (m.Msg == (int)Program.MakeWay && Program.MakeWay != 0) { replaced = true; Later(Close); return; }
@@ -286,6 +283,14 @@ namespace WindowDock
             }
             base.WndProc(ref m);
             if (m.Msg == WM_DISPLAYCHANGE) ScreensChanged();
+        }
+
+        // Out of the way of full-screen video and games.
+        void StepAside()
+        {
+            if (dock.Covered) EndPreview();
+            // Not by TopMost and SendToBack, as those can take the front from the video.
+            Native.SetWindowPos(Handle, dock.Covered ? dock.Video : Native.TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         }
 
         void ScreensChanged() { Later(delegate { PlaceBar(); dock.Arrange(); }); }
