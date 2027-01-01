@@ -94,6 +94,7 @@ namespace WindowDock
             public Rectangle Bounds;
             public Item Item;
             public Slot? Head;
+            public Switch Switch;
             public string Feed, Number;   // whose number and which one; just the app's name when there is no Number
             public Action Click;
             public string Tip, Key;       // buttons and numbers have a preview instead of a Tip
@@ -571,7 +572,7 @@ namespace WindowDock
             }
             Hit h = hits.FirstOrDefault(x => x.Bounds.Contains(e.Location));
             if (e.Button == MouseButtons.Right && h != null && h.Feed != null) ShowNumbersMenu();
-            else if (e.Button == MouseButtons.Right) ShowMenu(h != null && h.Item != null ? ItemMenu(h.Item) : h != null && h.Head == Slot.Top ? TopMenu() : h != null && h.Head == Slot.Hold ? HoldMenu() : MainMenu(), PointToScreen(e.Location));
+            else if (e.Button == MouseButtons.Right) ShowMenu(h != null && h.Item != null ? ItemMenu(h.Item) : h != null && h.Switch != null ? SwitchMenu(h.Switch) : h != null && h.Head == Slot.Top ? TopMenu() : h != null && h.Head == Slot.Hold ? HoldMenu() : MainMenu(), PointToScreen(e.Location));
             else if (click && h != null)
             {
                 tip.SetToolTip(this, "");   // it described the state before this click
@@ -588,6 +589,16 @@ namespace WindowDock
             Native.SetForegroundWindow(Handle);   // so the menu closes when you click elsewhere
             m.Closed += delegate { Later(m.Dispose); };
             m.Show(at);
+        }
+
+        ContextMenuStrip SwitchMenu(Switch s)
+        {
+            var m = new ContextMenuStrip();
+            m.Items.Add(new ToolStripMenuItem((s.Title + ": " + s.State).Replace("&", "&&")) { Enabled = false });
+            if (s.On != true) m.Items.Add(Entry("Turn on", () => dock.Turn(s, s.TurnOn), false));
+            if (s.On != false) m.Items.Add(Entry("Turn off", () => dock.Turn(s, s.TurnOff), false));
+            if (s.More != "") m.Items.Add(Entry(s.More, () => dock.Turn(s, s.MoreWith), false));
+            return m;
         }
 
         static ToolStripMenuItem Entry(string text, Action act, bool on)
@@ -820,6 +831,8 @@ namespace WindowDock
         {
             Settings s = dock.Settings;
             var m = new ContextMenuStrip();
+            foreach (var e in dock.Entries()) m.Items.Add(Entry(e.Key, e.Value, false));
+            if (m.Items.Count > 0) m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Entry("Add several windows...", Choose, false));
             m.Items.Add(Entry("Tidy up now", delegate { dock.Refresh(); dock.Arrange(); }, false));
             m.Items.Add(new ToolStripSeparator());
@@ -1050,13 +1063,11 @@ namespace WindowDock
             new Pack { Named = true, Heads = true, Space = 11, Button = 38, Row = 18 },
             new Pack { Named = true, Space = 11, Button = 38, Row = 18 },
             new Pack { Heads = true, Space = 11, Button = 38, Row = 18 },
-            new Pack { Heads = true, Space = 7, Button = 36, Row = 18 },
-            new Pack { Heads = true, Space = 7, Button = 32, Row = 17 },
-            new Pack { Heads = true, Space = 7, Button = 28, Row = 16 },
-            new Pack { Space = 7, Button = 28, Row = 16 },
-            new Pack { Heads = true, Space = 7, Button = 36, Row = 18, Abreast = 2 },
-            new Pack { Heads = true, Space = 7, Button = 32, Row = 16, Abreast = 2 },
-            new Pack { Space = 5, Button = 28, Row = 15, Abreast = 2 }
+            new Pack { Heads = true, Space = 9, Button = 36, Row = 18, Abreast = 2 },   // rather two side by side than all of it cramped
+            new Pack { Heads = true, Space = 7, Button = 34, Row = 17, Abreast = 2 },
+            new Pack { Heads = true, Space = 7, Button = 30, Row = 16, Abreast = 2 },
+            new Pack { Space = 7, Button = 30, Row = 16, Abreast = 2 },
+            new Pack { Space = 5, Button = 24, Row = 15, Abreast = 3 }
         };
 
         // A panel that is switched off takes little room: small buttons, side by side.
@@ -1070,7 +1081,7 @@ namespace WindowDock
         {
             foreach (Pack k in Packs)
             {
-                int need = top ? 78 + 70 + 40 : 42 + 22 + 32;
+                int need = (top ? 78 + 70 + 40 : 42 + 22 + 32) + dock.Switches.Count * (top ? 70 : 22);
                 foreach (Slot s in Order)
                 {
                     int n = dock.In(s).Count(Listed), abreast = s != Slot.Hold ? Abreast(s, k, top) : top ? 3 : 1;
@@ -1174,6 +1185,11 @@ namespace WindowDock
                     DrawButton(g, top ? box(66, 26) : box(20, 62), all ? "tuck away" : closed + " not open", small, Text2, all ? "Tuck away the apps that aren't open" : "Show the apps that aren't open", ToggleClosed);
                     p += S(top ? 70 : 22);
                 }
+                foreach (Switch s in dock.Switches)
+                {
+                    DrawOutside(g, top ? box(66, 26) : box(20, 62), s, small);
+                    p += S(top ? 70 : 22);
+                }
                 Rectangle two = box(top ? 38 : 30, top ? 52 : 62);   // these share a line
                 Rectangle plus = top ? new Rectangle(two.Left, two.Top, two.Width, two.Height / 2) : new Rectangle(two.Left, two.Top, two.Width / 2, two.Height);
                 DrawButton(g, plus, "+", sign, Text1, "Add a window. You can also drag a window onto the bar.", () => ShowMenu(AddMenu(), Cursor.Position));
@@ -1256,7 +1272,7 @@ namespace WindowDock
             {
                 hit.Click = () => dock.TogglePanel(s);
                 hit.Tip = "Turn " + (open ? "off" : "on") + " the " + s.ToString().ToLower() + " panel (Ctrl+Alt+" + (s == Slot.Side ? "D)" : "T). Right-click to put it above Left or Right only.");
-                DrawOnOff(g, mark, open);
+                DrawOnOff(g, mark, open, open ? Accent : Color.FromArgb(80, 85, 95));
             }
             else
             {
@@ -1266,6 +1282,25 @@ namespace WindowDock
             }
             hits.Add(hit);
             Write(g, s.ToString().ToUpper(), f, panel && open ? Text1 : Text2, new Rectangle(r.Left, r.Top, r.Width - S(25), r.Height));
+        }
+
+        // A switch of something outside the dock. Off stands out, as it can be a protection.
+        void DrawOutside(Graphics g, Rectangle r, Switch s, Font f)
+        {
+            Glow(g, r);
+            var mark = new Rectangle(r.Right - S(25), r.Top + (r.Height - S(12)) / 2, S(22), S(12));
+            if (s.On == null) Write(g, "?", f, Text2, mark); else DrawOnOff(g, mark, s.On.Value, s.On.Value ? Accent : Slow);
+            Write(g, s.Name, f, s.On == false ? Slow : Text1, new Rectangle(r.Left, r.Top, r.Width - S(25), r.Height));
+            hits.Add(new Hit
+            {
+                Bounds = r, Switch = s, Tip = s.Title + ": " + s.State + ".\n" + (s.On == null ? "Right-click for what it can do." : "Click to turn it " + (s.On.Value ? "off" : "on") + (s.Admin ? ". Windows asks first." : ".") + (s.More == "" ? "" : " Right-click for more.")),
+                Click = () =>
+                {
+                    if (s.On == null) { ShowMenu(SwitchMenu(s), Cursor.Position); return; }
+                    Native.SetForegroundWindow(Handle);   // so that Windows' question comes to the front
+                    dock.Turn(s, s.On.Value ? s.TurnOff : s.TurnOn);
+                }
+            });
         }
 
         static void Write(Graphics g, string s, Font f, Color c, Rectangle r, TextFormatFlags side = TextFormatFlags.HorizontalCenter)
@@ -1301,11 +1336,11 @@ namespace WindowDock
                     }
         }
 
-        static void DrawOnOff(Graphics g, Rectangle r, bool on)
+        static void DrawOnOff(Graphics g, Rectangle r, bool on, Color color)
         {
             int d = r.Height;
             using (var path = new GraphicsPath())
-            using (var track = new SolidBrush(on ? Accent : Color.FromArgb(80, 85, 95)))
+            using (var track = new SolidBrush(color))
             using (var knob = new SolidBrush(Text1))
             {
                 path.AddArc(r.Left, r.Top, d, d, 90, 180);

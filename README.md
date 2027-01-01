@@ -17,7 +17,7 @@ You need Windows 10 or 11 (64-bit). The compiler and .NET Framework 4.8 come wit
 - **Side** and **Top** are panels that can show several windows at once. Drag an edge to resize them, and drag buttons on the bar to change the order.
 - **Hold** is not a place on the screen. Its windows wait out of sight, and open where they were when you click their name.
 
-While Side or Top is switched off, its buttons are small and share a line. They still work: click one to show only that window. When the bar gets full, the names under the buttons go first, then the icons get smaller, and at last they go two side by side, so that everything stays on the bar.
+While Side or Top is switched off, its buttons are small and share a line. They still work: click one to show only that window. When the bar gets full, the names under the buttons go first, then the icons go two side by side and get smaller, so that everything stays on the bar.
 
 ## Add a window
 
@@ -182,3 +182,21 @@ All of these use Ctrl+Alt.
 - To put a new version in place without that, rename the `WindowDock.exe` that is running, put the new one there and run `WindowDock.exe --replace`. It takes over from the copy that is running, and what was hidden stays hidden.
 - If a program opens when you didn't expect it, look in `%APPDATA%\WindowDock\opened.txt`. It lists the last 100 things the dock opened, when, and which click did it. It also says when a hidden window showed itself. The dock hides such a window again at once.
 - The dock makes no network connections.
+
+## Your own switches and menu entries
+
+Two optional files beside the settings, in `%APPDATA%\WindowDock`. The dock reads them when it starts.
+
+`switches.json` puts up to three switches of things outside the dock on the bar. A switch is off while `File` has the text `OffWhen` in it. A click runs `Program` with `TurnOn` or `TurnOff`, a right-click offers `More` as well. With `Admin`, Windows asks first.
+
+```json
+[{ "Name": "GUARD", "Title": "My guard", "File": "guard.txt", "OffWhen": "paused", "Program": "guard.exe", "TurnOn": "on", "TurnOff": "off", "More": "Settings...", "MoreWith": "settings", "Admin": true, "OffText": "Paused" }]
+```
+
+`File` and `Program` are full paths.
+
+`menu.json` adds entries to the dock's menu that start what an app gives as `open` in its feed, with something added. `App` is the name of its feed file, and `From` the first version of the program that knows it: with an older one the entry doesn't show.
+
+```json
+[{ "Text": "Quick view", "App": "meter", "With": "--quick", "From": "1.2.0" }]
+```

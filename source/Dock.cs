@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Text.RegularExpressions;
 
 namespace WindowDock
@@ -51,7 +52,38 @@ namespace WindowDock
             Feeds.LoadPast(pastPath, DateTime.UtcNow);
             Settings = Settings.Load(settingsPath);
             icons = new Icons(Path.Combine(dir, "icons"));
+            Switches = Switch.Load(Path.Combine(dir, "switches.json"));
+            entries = AppEntry.Load(Path.Combine(dir, "menu.json"));
             RecoverHidden();
+        }
+
+        public readonly List<Switch> Switches;
+        readonly List<AppEntry> entries;
+
+        // What to add to the menu now: its text, and what starts it.
+        public List<KeyValuePair<string, Action>> Entries()
+        {
+            var list = new List<KeyValuePair<string, Action>>();
+            foreach (AppEntry a in entries)
+            {
+                Feed f = Feeds.All.FirstOrDefault(x => string.Equals(x.Key, a.App, StringComparison.OrdinalIgnoreCase));
+                if (f == null || !a.Fits(f.Open)) continue;
+                AppEntry e = a;
+                list.Add(new KeyValuePair<string, Action>(e.Text, delegate
+                {
+                    Native.AllowSetForegroundWindow(-1);   // the copy that is running may come to the front
+                    Start(f.App, f.Open, e.With, "\"" + e.Text + "\" in the menu");
+                }));
+            }
+            return list;
+        }
+
+        // A click on one, or a choice from its menu.
+        public void Turn(Switch s, string with)
+        {
+            Note(s.Title, with == s.TurnOn ? "turned on from the bar" : with == s.TurnOff ? "turned off from the bar" : "its menu");
+            SynchronizationContext here = SynchronizationContext.Current;
+            s.Run(with, t => here.Post(delegate { Notice(t); }, null));
         }
 
         public void Save() { unsaved = !Settings.Save(settingsPath); }
@@ -247,6 +279,7 @@ namespace WindowDock
             if (seen != null && seen.Alert) { seen.Alert = false; changed = true; }
             changed |= Look();
             changed |= ReadFeeds();
+            foreach (Switch s in Switches) changed |= s.Look();
             changed |= KeepTasks() | KeepCards();
             if (DateTime.UtcNow > nextTidy)
             {
