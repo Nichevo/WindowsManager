@@ -1063,7 +1063,9 @@ namespace WindowDock
             new Pack { Named = true, Heads = true, Space = 11, Button = 38, Row = 18 },
             new Pack { Named = true, Space = 11, Button = 38, Row = 18 },
             new Pack { Heads = true, Space = 11, Button = 38, Row = 18 },
-            new Pack { Heads = true, Space = 9, Button = 36, Row = 18, Abreast = 2 },   // rather two side by side than all of it cramped
+            new Pack { Heads = true, Space = 7, Button = 36, Row = 18 },
+            new Pack { Heads = true, Space = 7, Button = 32, Row = 17 },
+            new Pack { Heads = true, Space = 9, Button = 36, Row = 18, Abreast = 2 },   // the icons stay about as big
             new Pack { Heads = true, Space = 7, Button = 34, Row = 17, Abreast = 2 },
             new Pack { Heads = true, Space = 7, Button = 30, Row = 16, Abreast = 2 },
             new Pack { Space = 7, Button = 30, Row = 16, Abreast = 2 },
@@ -1077,19 +1079,24 @@ namespace WindowDock
 
         int Length(Slot s, Pack k, bool top) { return Small(s) ? 22 : (k.Named && k.Abreast == 1 ? 56 : k.Button) + (top ? 6 : 0); }
 
+        Pack packed = Packs[0];
+
+        // A roomier one than now must fit with something to spare, so that the buttons don't move to and fro with each line that comes and goes.
         Pack Fit(bool top)
         {
-            foreach (Pack k in Packs)
+            int now = Array.IndexOf(Packs, packed);
+            for (int at = 0; at < Packs.Length; at++)
             {
+                Pack k = Packs[at];
                 int need = (top ? 78 + 70 + 40 : 42 + 22 + 32) + dock.Switches.Count * (top ? 70 : 22);
                 foreach (Slot s in Order)
                 {
                     int n = dock.In(s).Count(Listed), abreast = s != Slot.Hold ? Abreast(s, k, top) : top ? 3 : 1;
                     need += (top ? 64 : 20) + k.Space + (n + abreast - 1) / abreast * (s != Slot.Hold ? Length(s, k, top) : top ? 92 : k.Row);
                 }
-                if (S(need + Room(Sent(top, k.Heads), k, top)) <= (top ? Width : Height)) return k;
+                if (S(need + Room(Sent(top, k.Heads), k, top) + (at < now ? 20 : 0)) <= (top ? Width : Height)) return packed = k;
             }
-            return Packs[Packs.Length - 1];
+            return packed = Packs[Packs.Length - 1];
         }
 
         // What one app has on the bar: a row for each number. A null row is the app's name.
@@ -1381,7 +1388,7 @@ namespace WindowDock
         {
             Glow(g, r);
             if (i.Visible) using (var b = new SolidBrush(Accent)) g.FillRectangle(b, r.Left, r.Top + S(8), S(3), r.Height - S(16));
-            int size = Math.Min(S(28), Math.Min(r.Width * 4 / 5, r.Height - S(4)));
+            int size = Math.Min(S(28), Math.Min(r.Width < S(28) ? r.Width * 4 / 5 : r.Width - S(2), r.Height - S(4)));
             var at = new Rectangle(r.Left + (r.Width - size) / 2, named ? r.Top + S(5) : r.Top + (r.Height - size) / 2, size, size);
             float opacity = !i.Running ? 0.45f : i.Visible ? 1f : 0.7f;
             if (i.Icon != null)
