@@ -69,13 +69,27 @@ namespace WindowDock
                 Feed f = Feeds.All.FirstOrDefault(x => string.Equals(x.Key, a.App, StringComparison.OrdinalIgnoreCase));
                 if (f == null || !a.Fits(f.Open)) continue;
                 AppEntry e = a;
-                list.Add(new KeyValuePair<string, Action>(e.Text, delegate
-                {
-                    Native.AllowSetForegroundWindow(-1);   // the copy that is running may come to the front
-                    Start(f.App, f.Open, e.With, "\"" + e.Text + "\" in the menu");
-                }));
+                list.Add(new KeyValuePair<string, Action>(e.Text, () => Open(f, e, "\"" + e.Text + "\" in the menu")));
             }
             return list;
+        }
+
+        void Open(Feed f, AppEntry e, string why)
+        {
+            Native.AllowSetForegroundWindow(-1);   // the copy that is running may come to the front
+            Start(f.App, f.Open, e.With, why);
+        }
+
+        // What a click on its numbers opens, if that isn't just the app.
+        AppEntry ForNumbers(Feed f) { return entries.FirstOrDefault(a => a.Numbers && string.Equals(f.Key, a.App, StringComparison.OrdinalIgnoreCase) && a.Fits(f.Open)); }
+
+        public string NumbersOpen(Feed f) { AppEntry e = ForNumbers(f); return e == null ? "" : e.Text; }
+
+        public void GoToNumber(Feed f, Figure n)
+        {
+            string why = "its number \"" + n.Label + "\" on the bar";
+            AppEntry e = ForNumbers(f);
+            if (e == null) GoTo(f, why); else Open(f, e, why);
         }
 
         // A click on one, or a choice from its menu.

@@ -74,6 +74,7 @@ namespace WindowDock
     {
         public string Text = "", App = "", With = "";   // App is the name of its file in the feeds folder
         public string From = "";                        // the first version that knows this
+        public bool Numbers;                            // a click on one of its numbers on the bar does this too
 
         public static List<AppEntry> Load(string path)
         {

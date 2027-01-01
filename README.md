@@ -195,7 +195,7 @@ Two optional files beside the settings, in `%APPDATA%\WindowDock`. The dock read
 
 `File` and `Program` are full paths.
 
-`menu.json` adds entries to the dock's menu that start what an app gives as `open` in its feed, with something added. `App` is the name of its feed file, and `From` the first version of the program that knows it: with an older one the entry doesn't show.
+`menu.json` adds entries to the dock's menu that start what an app gives as `open` in its feed, with something added. `App` is the name of its feed file, and `From` the first version of the program that knows it: with an older one the entry doesn't show. With `"Numbers": true` a click on one of its numbers on the bar does the same, while its name still opens the app.
 
 ```json
 [{ "Text": "Quick view", "App": "meter", "With": "--quick", "From": "1.2.0" }]

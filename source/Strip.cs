@@ -479,6 +479,8 @@ namespace WindowDock
                 Figure n = f.Numbers.FirstOrDefault(x => x.Label == h.Number);
                 if (n == null) return false;
                 title = n.Name + "   " + n.Value;
+                string opens = dock.NumbersOpen(f);
+                if (opens != "") click = " Click for \"" + opens + "\".";
                 doing = "From " + f.App + (f.Late ? ", last updated at " + f.Written.ToLocalTime().ToShortTimeString() : "") + "." + click;
                 if (n.Detail != "") notes.Add(new Note(n.Detail, false));
                 return true;
@@ -1236,7 +1238,7 @@ namespace WindowDock
         {
             const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
             Glow(g, r);
-            hits.Add(new Hit { Bounds = r, Feed = f.Key, Number = n == null ? null : n.Label, Click = () => dock.GoTo(f, n == null ? "its name on the bar" : "its number \"" + n.Label + "\" on the bar") });
+            hits.Add(new Hit { Bounds = r, Feed = f.Key, Number = n == null ? null : n.Label, Click = () => { if (n == null) dock.GoTo(f, "its name on the bar"); else dock.GoToNumber(f, n); } });
             if (n == null)
             {
                 bool alert = f.NeedsName;
